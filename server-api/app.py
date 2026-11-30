@@ -24,7 +24,7 @@ import incidents
 import links
 import panels
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 MOCK = os.environ.get("MOCK") == "1"
 NAME = (os.environ.get("DASHBOARD_NAME") or "homelab").strip()[:40]
 HOSTFS = os.environ.get("HOSTFS", "/hostfs")
@@ -41,6 +41,12 @@ GH_TOKEN = os.environ.get("DASH_GITHUB_TOKEN", "")
 GH_ORG = os.environ.get("GITHUB_ORG", "")
 GH_RUNNER = os.environ.get("GITHUB_RUNNER", "")
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
+try:
+    HEAT_MINUTES = max(0, int(os.environ.get("CPU_HOT_MINUTES") or 10))  # heat must last this long to alert
+except ValueError:
+    HEAT_MINUTES = 10
+HEAT_QUIET_WINDOW = (os.environ.get("HEAT_QUIET_WINDOW") or "").strip()   # e.g. "02:55-03:15": planned nightly jobs
+RUNNER_DIR = (os.environ.get("RUNNER_DIR") or "").strip()                 # host path of the runner (its _diag logs)
 ADMIN_PIN = (os.environ.get("DASHBOARD_ADMIN_PIN") or "").strip()  # optional: unset = anyone who can open it may ignore
 NTFY = incidents.Notifier(os.environ.get("NTFY_URL"), os.environ.get("NTFY_TOKEN"),
                           os.environ.get("NTFY_TOPIC") or "server-alerts",
@@ -196,7 +202,9 @@ def health_system():
             "disk_used_bytes": int(142e9), "disk_total_bytes": int(234e9), "disk_percent": 60.7,
             "uptime_seconds": 1_036_800 + int(time.time()) % 86400, "uptime": "12d 4h",
             "last_reboot": iso(time.time() - 1_036_800),
-            "top1": f"java {jitter(6.2, 0.3)}%", "top2": f"immich {jitter(3.1, 0.3)}%", "top3": f"python3 {jitter(1.4, 0.3)}%",
+            "top1": f"java {panels.cpu_share(jitter(6.2, 0.3), short=True)}",
+            "top2": f"immich {panels.cpu_share(jitter(3.1, 0.3), short=True)}",
+            "top3": f"python3 {panels.cpu_share(jitter(1.4, 0.3), short=True)}",
             "top_processes": [{"name": "java", "cpu": 6.2}, {"name": "immich", "cpu": 3.1}, {"name": "python3", "cpu": 1.4},
                               {"name": "dockerd", "cpu": 0.9}, {"name": "beszel-agent", "cpu": 0.4}],
         }
@@ -223,7 +231,7 @@ def health_system():
     prev.update(total=total, idle=idle, procs=procs)
     res["top_processes"] = top
     for i in range(3):
-        res[f"top{i+1}"] = f"{top[i]['name']} {top[i]['cpu']}%" if i < len(top) else None
+        res[f"top{i+1}"] = f"{top[i]['name']} {panels.cpu_share(top[i]['cpu'], short=True)}" if i < len(top) else None
     # RAM
     mem = {}
     for line in (read(f"{PROC}/meminfo", "") or "").splitlines():
@@ -687,6 +695,36 @@ def immich():
 
 # ---------------------------------------------------------------- GitHub
 _gh_repos = {"t": 0, "repos": []}
+_gh_state = {}  # offline_since: when GitHub first reported the runner offline
+
+
+def runner_local():
+    """What this host says about the runner: 'running' (its listener process is alive, or its log under RUNNER_DIR
+    changed in the last 10 min), 'stopped', or None when we can't tell (no /proc)."""
+    alive = cmdline_match("Runner.Listener")
+    if alive:
+        return "running"
+    if RUNNER_DIR:
+        try:
+            diag = os.path.join(HOSTFS + RUNNER_DIR, "_diag")
+            logs = [os.path.join(diag, f) for f in os.listdir(diag) if f.startswith("Runner_") and f.endswith(".log")]
+            if logs and time.time() - max(os.path.getmtime(p) for p in logs) < 600:
+                return "running"
+        except OSError:
+            pass
+    return None if alive is None else "stopped"
+
+
+def runner_verdict(api, local, offline_for):
+    """GitHub's runner status is sometimes wrong (it has said 'offline' while the runner ran a job). Believe it only
+    when the host agrees, or after an hour. -> (status shown, note, open an incident?)"""
+    if api != "offline":
+        return api, None, False
+    if local == "running" and offline_for < 3600:
+        return "idle", "GitHub reports offline, runner service is running", False
+    if local == "running":
+        return "offline", f"GitHub has reported offline for {int(offline_for // 60)} min (runner process is running)", True
+    return "offline", None, True
 
 
 def gh(path):
@@ -712,7 +750,15 @@ def github():
         r = next((x for x in runners if x.get("name") == GH_RUNNER), None if GH_RUNNER else (runners[0] if runners else None))
         if r:
             out["runner"] = r.get("name")
-            out["runner_status"] = "offline" if r.get("status") != "online" else ("busy" if r.get("busy") else "idle")
+            api = "offline" if r.get("status") != "online" else ("busy" if r.get("busy") else "idle")
+            now = time.time()
+            if api == "offline":
+                _gh_state.setdefault("offline_since", now)
+            else:
+                _gh_state.pop("offline_since", None)
+            local = runner_local()
+            status, note, alert = runner_verdict(api, local, now - _gh_state.get("offline_since", now))
+            out.update(runner_api_status=api, runner_local=local, runner_status=status, runner_note=note, runner_alert=alert)
     except Exception as e:
         out["error"] = f"runners: {str(e)[:100]}"
     try:
@@ -920,8 +966,10 @@ def problems():
     s = health_system()
     s = s if ok(s) else {}
     t = s.get("cpu_temp_c")
-    if t is not None and t >= 80:
-        add("cpu_hot", "metric", "cpu_hot", "CPU temperature", lvl(t, 80, 90), "high", "Processor is hot", f"{t:.0f} °C",
+    heat = cpu_heat(t, now, HEAT_MINUTES, HEAT_QUIET_WINDOW, (s.get("top_processes") or [None])[0])
+    if heat:
+        priority, detail = heat
+        add("cpu_hot", "metric", "cpu_hot", "CPU temperature", lvl(t, 80, 90), priority, "Processor is hot", detail,
             "health", fingerprint=f"{t // 5}")
     for key, name, title, warn, bad in (("ram_percent", "ram_high", "Memory almost full", 90, 95),
                                          ("disk_percent", "disk_high", "Disk almost full", 85, 95)):
@@ -964,9 +1012,9 @@ def problems():
             fingerprint=tr["status"])
     g = github()
     if isinstance(g, dict):
-        if g.get("runner_status") == "offline":
+        if g.get("runner_alert"):
             add("runner_offline", "system", "runner_offline", g.get("runner") or "runner", BAD, "high", "GitHub runner offline",
-                g.get("runner") or "", "bots")
+                g.get("runner_note") or g.get("runner") or "", "bots")
         if g.get("last_run_status") in ("failure", "timed_out"):
             add("deploy_failed", "system", "deploy_failed", g.get("last_run_repo") or "deploy", BAD, "high", "Last deploy failed",
                 g.get("last_run_repo") or "", "bots", fingerprint=g.get("last_run_at"))
@@ -975,6 +1023,50 @@ def problems():
         if not p.get("ignored") and muted(p, now):
             p["ignored"] = "mute"
     return sorted(out, key=lambda p: order.get(p["level"], 2))
+
+
+KNOWN_JOBS = {"immich": "Immich's background jobs (thumbnails, video encoding, nightly checksum check)",
+              "ffmpeg": "video encoding (usually Immich or Jellyfin)", "apt": "Ubuntu updates", "unattended-upgr": "Ubuntu updates",
+              "java": "the Minecraft server", "dockerd": "Docker", "containerd": "Docker", "tar": "a backup", "restic": "a backup",
+              "borg": "a backup", "rsync": "a backup or copy"}
+_heat = {}  # since: when the processor first crossed the limit
+
+
+def in_window(window, when):
+    """'HH:MM-HH:MM' (local time, may wrap past midnight) contains datetime `when`?"""
+    m = re.fullmatch(r"\s*(\d\d):(\d\d)\s*-\s*(\d\d):(\d\d)\s*", window or "")
+    if not m:
+        return False
+    a, b = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
+    x = when.hour * 60 + when.minute
+    return a <= x < b if a <= b else (x >= a or x < b)
+
+
+def job_note(top):
+    if not top:
+        return ""
+    busiest = f"; busiest: {top['name']} {panels.cpu_share(top['cpu'], short=True)}"
+    for k, what in KNOWN_JOBS.items():
+        if top.get("name", "").lower().startswith(k):
+            return f"{busiest}, likely {what}"
+    return busiest
+
+
+def cpu_heat(t, now, minutes, quiet, top=None):
+    """-> None, or (priority, detail). Only sustained heat alerts: a spike shorter than `minutes` (or inside the
+    quiet window, e.g. a nightly job) shows on Home only (low priority, never an incident or phone alert)."""
+    if t is None or t < 80:
+        _heat.pop("since", None)
+        return None
+    since = _heat.setdefault("since", now)
+    lasted = now - since
+    detail = f"{t:.0f} °C for {int(lasted // 60)} min" if lasted >= 60 else f"{t:.0f} °C for {int(lasted)} s"
+    detail += job_note(top)
+    if in_window(quiet, datetime.fromtimestamp(now)):
+        return "low", detail + " (inside the expected window)"
+    if lasted < minutes * 60:
+        return "low", detail
+    return "high", detail
 
 
 def last_exit(name, fallback=None):
@@ -1291,8 +1383,11 @@ def capture_metric(p):
     if p["type"] == "disk_high" and ok(d):
         ev["docker_disk"] = {"images": d.get("disk_images"), "volumes": d.get("disk_volumes"),
                              "build_cache": d.get("disk_build_cache"), "reclaimable": d.get("disk_reclaimable")}
-    limit = {"cpu_hot": "80 °C", "ram_high": "90 %", "disk_high": "85 %", "ssd_hot": "65 °C"}.get(p["type"])
+    limit = {"cpu_hot": f"80 °C for {HEAT_MINUTES} min", "ram_high": "90 %", "disk_high": "85 %", "ssd_hot": "65 °C"}.get(p["type"])
     summary = f"{p['title']}: {p['detail']}" + (f" (alert from {limit})." if limit else ".")
+    if p["type"] == "cpu_hot" and "likely" in (p.get("detail") or ""):
+        summary += (" The busiest process points to a scheduled job; if it runs at the same time every day, set "
+                    "HEAT_QUIET_WINDOW (e.g. 02:55-03:15).")
     if p["kind"] == "system":
         summary = f"{p['title']}: {p['detail']}."
     ev.update(peak=p["detail"], limit=limit)
