@@ -99,6 +99,67 @@ class Pure(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
 
+class Fixes101(unittest.TestCase):
+    """1.0.1: nightly heat spikes, GitHub's runner status, per-core CPU numbers."""
+
+    def setUp(self):
+        app._heat.clear()
+
+    def test_heat_spike_is_home_only_sustained_heat_alerts(self):
+        top = {"name": "immich", "cpu": 260.0}
+        t0 = 1_800_000_000
+        self.assertEqual(app.cpu_heat(92, t0, 10, "", top)[0], "low")
+        p2 = app.cpu_heat(95, t0 + 120, 10, "", top)  # a 2-min spike: Home only
+        self.assertEqual(p2[0], "low")
+        self.assertIn("likely Immich", p2[1])
+        self.assertIsNone(app.cpu_heat(60, t0 + 180, 10, "", top))  # cooled down
+        app.cpu_heat(92, t0 + 1000, 10, "", top)
+        self.assertEqual(app.cpu_heat(92, t0 + 1000 + 12 * 60, 10, "", top)[0], "high")  # 12 min: alert
+
+    def test_heat_spike_opens_no_incident_sustained_does(self):
+        def run(minutes):
+            app._heat.clear()
+            m = app.incidents.Monitor(app.incidents.Store(None), app.incidents.Notifier(None, None, "t", ""),
+                                      lambda p: {"summary": "", "evidence": {}, "logs": ""})
+            t0 = 1_800_000_000
+            for i in range(0, minutes * 60 + 1, 30):
+                pr, detail = app.cpu_heat(95, t0 + i, 10, "")
+                m.tick(app.important([{"key": "cpu_hot", "kind": "metric", "type": "cpu_hot", "target": "CPU", "level": "🔴",
+                                       "priority": pr, "title": "Processor is hot", "detail": detail}]), t0 + i)
+            return m.store.count()
+        self.assertEqual(run(2), 0)
+        self.assertEqual(run(12), 1)
+
+    def test_heat_inside_expected_window_never_alerts(self):
+        from datetime import datetime
+        at3 = datetime(2026, 11, 30, 3, 1).timestamp()
+        app.cpu_heat(95, at3 - 20 * 60, 10, "02:55-03:15")
+        self.assertEqual(app.cpu_heat(95, at3, 10, "02:55-03:15")[0], "low")
+        self.assertTrue(app.in_window("23:30-00:30", datetime(2026, 1, 1, 0, 10)))  # wraps midnight
+        self.assertFalse(app.in_window("23:30-00:30", datetime(2026, 1, 1, 12, 0)))
+
+    def test_runner_offline_cross_checked(self):
+        self.assertEqual(app.runner_verdict("idle", "running", 0), ("idle", None, False))
+        st, note, alert = app.runner_verdict("offline", "running", 30 * 60)  # GitHub glitch, runner alive
+        self.assertEqual((st, alert), ("idle", False))
+        self.assertIn("runner service is running", note)
+        self.assertTrue(app.runner_verdict("offline", "running", 70 * 60)[2])  # an hour: believe GitHub
+        self.assertTrue(app.runner_verdict("offline", "stopped", 60)[2])  # host agrees it's dead
+        self.assertTrue(app.runner_verdict("offline", None, 60)[2])  # runner on another machine: trust GitHub
+
+    def test_cpu_shown_as_share_of_whole_processor(self):
+        import panels
+        self.assertEqual(panels.cpu_share(261, 4), "65% of CPU (2.6 of 4 cores)")
+        self.assertEqual(panels.cpu_share(0.4, 4, short=True), "<1% of CPU")
+        old, panels.CORES = panels.CORES, 4
+        try:  # an incident stored with raw per-core numbers is converted when shown, data unchanged
+            inc = {"evidence": {"top_container_cpu": {"name": "immich_server", "cpu": 332, "process": "ffmpeg"}}}
+            self.assertEqual(panels.inc_oneline(inc), "Top at the time: immich_server 83% of CPU (3.3 of 4 cores), mostly ffmpeg")
+            self.assertEqual(inc["evidence"]["top_container_cpu"]["cpu"], 332)
+        finally:
+            panels.CORES = old
+
+
 class Server(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

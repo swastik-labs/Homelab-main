@@ -5,6 +5,7 @@ live without reloading. Styling lives in web/app.css.
 """
 import calendar
 import html
+import os
 import re
 import time
 
@@ -86,6 +87,18 @@ def icon(name, colour="var(--accent)", size=22):
 
 def pill(lv, text=None):
     return f'<span class="pill" style="--c:{LEVEL_COLOUR[lv]}">{esc(text or LEVEL_WORD[lv])}</span>'
+
+
+CORES = os.cpu_count() or 1
+
+
+def cpu_share(per_core, cores=None, short=False):
+    """Process/container CPU is measured per core (100 % = one core, so 4 cores go up to 400 %). Show it as a
+    share of the whole processor instead: 261 on 4 cores -> '65% of CPU (2.6 of 4 cores)'. Stored values stay raw."""
+    cores = cores or CORES
+    v = (per_core or 0) / cores
+    pct = "<1%" if 0 < v < 1 else f"{v:.0f}%"
+    return f"{pct} of CPU" if short else f"{pct} of CPU ({(per_core or 0) / 100:.1f} of {cores} cores)"
 
 
 def card(title, ic, body, lv="none", explain=None, span=1, extra_cls=""):
@@ -350,10 +363,11 @@ def panel_health(sysd, bat, ssd, upd, history):
                       ))
     top = s.get("top_processes") or []
     mx = max([p["cpu"] for p in top] + [1])
-    rows = "".join(f'<div class="row"><span class="k">{esc(p["name"])}</span><span class="v">{p["cpu"]:.0f}%'
+    rows = "".join(f'<div class="row"><span class="k">{esc(p["name"])}</span><span class="v">{cpu_share(p["cpu"], short=True)}'
                    f'<span class="mini"><i style="width:{p["cpu"] / mx * 100:.0f}%"></i></span></span></div>' for p in top)
     cards.append(card("Busiest programs", "format-list-numbered", f'<div class="rows">{rows or "<p class=empty>—</p>"}</div>',
-                      "none", "Programs using the most processor time right now (java is usually the Minecraft server)."))
+                      "none", "Programs using the most processor time right now, as a share of the whole processor "
+                      f"({CORES} cores). Java is usually the Minecraft server."))
     return page("health", f'<div class="grid">{"".join(cards)}</div>')
 
 
@@ -983,14 +997,14 @@ def inc_oneline(inc):
         return ev.get("value") or inc.get("summary") or ""
     tc = ev.get("top_container_cpu")
     if tc:
-        return f"Top at the time: {tc['name']} {tc['cpu']:.0f}%" + (f" ({tc['process']})" if tc.get("process") else "")
+        return f"Top at the time: {tc['name']} {cpu_share(tc['cpu'])}" + (f", mostly {tc['process']}" if tc.get("process") else "")
     if ev.get("note"):
         return ev["note"]
     if inc.get("headline"):
         return inc["headline"]
     if ev.get("top_processes"):
         p = ev["top_processes"][0]
-        return f"Top at the time: {p['name']} {p['cpu']:.0f}%"
+        return f"Top at the time: {p['name']} {cpu_share(p['cpu'])}"
     return inc.get("summary") or ""
 
 
@@ -1123,7 +1137,7 @@ def inc_metric_extra(inc):
         out += line_chart([t for t, _ in series], [(inc["target"], "#f87171", [v for _, v in series])], height=190, W=1280)
     if ev.get("top_processes"):
         out += ('<div class="topgrid">' + "".join(
-            f'<div class="row"><span class="k">{esc(p["name"])}</span><span class="v">{p["cpu"]:.0f}%</span></div>'
+            f'<div class="row"><span class="k">{esc(p["name"])}</span><span class="v">{cpu_share(p["cpu"])}</span></div>'
             for p in ev["top_processes"][:5]) + "</div>")
     if ev.get("docker_disk"):
         dd = ev["docker_disk"]

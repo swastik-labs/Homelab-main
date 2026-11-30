@@ -41,12 +41,16 @@ jobs:
           DASH_GITHUB_RUNNER: ${{ vars.DASH_GITHUB_RUNNER }}
           ENERGY_DIR: ${{ vars.ENERGY_DIR }}
           RATE_INR_PER_KWH: ${{ vars.RATE_INR_PER_KWH }}
+          CPU_HOT_MINUTES: ${{ vars.CPU_HOT_MINUTES }}
+          HEAT_QUIET_WINDOW: ${{ vars.HEAT_QUIET_WINDOW }}
+          RUNNER_DIR: ${{ vars.RUNNER_DIR }}
         run: |
           umask 077
           : > .env
           for k in DASHBOARD_ADMIN_PIN NTFY_TOKEN IMMICH_API_KEY DASH_GITHUB_TOKEN DASHBOARD_NAME DASHBOARD_PORT TZ \
                    DASHBOARD_PUBLIC_URL IGNORE_STOPPED_CONTAINERS NTFY_URL NTFY_TOPIC IMMICH_URL DASH_GITHUB_ORG \
-                   DASH_GITHUB_RUNNER ENERGY_DIR RATE_INR_PER_KWH; do
+                   DASH_GITHUB_RUNNER ENERGY_DIR RATE_INR_PER_KWH \
+                   CPU_HOT_MINUTES HEAT_QUIET_WINDOW RUNNER_DIR; do
             v="$(printenv "$k" || true)"
             [ -n "$v" ] && printf '%s=%s\n' "$k" "$v" >> .env
           done

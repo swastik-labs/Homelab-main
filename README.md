@@ -11,7 +11,7 @@ what broke and why.
   The only writable place is its own data volume.
 - Every integration is optional: anything you don't configure just shows "not set".
 
-Version **1.0.0**.
+Version **1.0.1**.
 
 ---
 
@@ -177,6 +177,9 @@ their own lines: text after a value becomes part of the value.
 | `DASH_GITHUB_TOKEN` | — | **Secret.** Fine-grained, read-only GitHub token. |
 | `ENERGY_DIR` | `/opt/energy-tracker` | Host folder with `energy_tracker.db` and `live.json`. |
 | `RATE_INR_PER_KWH` | `5` | Electricity price per kWh, used for the cost. |
+| `CPU_HOT_MINUTES` | `10` | How long the processor must stay at 80 °C or more before it alerts. Shorter spikes only show on Home. |
+| `HEAT_QUIET_WINDOW` | — | Daily time range when heat is expected, like `02:55-03:15` for a nightly job. Heat inside it never alerts. |
+| `RUNNER_DIR` | — | Host folder of your GitHub runner, e.g. `/home/you/actions-runner`. Optional extra check for runner alerts. |
 
 Never commit `.env`; it is already in `.gitignore`.
 
@@ -334,6 +337,7 @@ Set it up:
    - `IMMICH_URL`
    - `DASH_GITHUB_ORG`, `DASH_GITHUB_RUNNER`
    - `ENERGY_DIR`, `RATE_INR_PER_KWH`
+   - `CPU_HOT_MINUTES`, `HEAT_QUIET_WINDOW`, `RUNNER_DIR` (all optional)
 4. Push to `main`, or run the workflow by hand from the Actions tab.
 
 > **Public repository?** GitHub warns against self-hosted runners on public repositories,
@@ -381,9 +385,19 @@ for 60 seconds, the incident is resolved and you get "✅ resolved after X min".
 | Priority | Problems | Phone |
 |---|---|---|
 | **Urgent** | an app is down, crash-looping (3+ restarts in 15 min), or killed for running out of memory | priority 5, rings |
-| **High** | app unhealthy, CPU ≥ 80 °C, SSD ≥ 65 °C, RAM ≥ 90 %, disk ≥ 85 %, running on battery, playit down, energy tracker stopped, runner offline, deploy failed, 20+ failed SSH logins | priority 4 |
+| **High** | app unhealthy, CPU ≥ 80 °C for 10 min, SSD ≥ 65 °C, RAM ≥ 90 %, disk ≥ 85 %, running on battery, playit down, energy tracker stopped, runner offline, deploy failed, 20+ failed SSH logins | priority 4 |
 | **Home only** | updates waiting, restart needed, firewall off, a few failed SSH logins, energy tracker stuck | never: amber on Home only, no incident |
 
+- **Guards against false alarms:**
+  - **Heat** alerts only when it lasts (`CPU_HOT_MINUTES`, 10 by default). A short spike, like a
+    nightly job, shows on Home only and names the busiest process (e.g. "likely Immich's
+    background jobs"). Set `HEAT_QUIET_WINDOW` for planned busy times.
+  - **The GitHub runner** only alerts as offline when the host agrees. If GitHub says "offline"
+    but the runner's process is running on this server (or its log under `RUNNER_DIR` shows
+    activity), the card notes "GitHub reports offline, runner service is running" and nothing
+    alerts, unless GitHub keeps saying offline for over an hour.
+- **CPU per program** is shown as a share of the whole processor, e.g. "immich 65% of CPU
+  (2.6 of 4 cores)", never as per-core numbers above 100 %.
 - One alert per problem, then a reminder every 3 hours while it lasts. Tapping an alert opens
   the incident.
 - **Not alerted:**
