@@ -12,16 +12,16 @@
       pages: [["server", "Overview", 15], ["performance", "Performance", 10], ["storage", "Storage", 30], ["network", "Network", 10],
               ["power", "Power", 30], ["updates", "Updates", 30]] },
     { id: "incidents", name: "Incidents", icon: "bell-outline", sub: "What broke, when and why.", pages: [["incidents", "Incidents", 20]] },
-    { id: "access", name: "Access", icon: "shield-check-outline", sub: "Who can open your apps at home.",
-      pages: [["access", "Devices", 10], ["security", "Security", 30]] },
+    { id: "security", name: "Security", icon: "shield-check-outline", sub: "Logins, firewall and the tunnel.",
+      pages: [["security", "Security", 30]] },
   ];
-  const ALIAS = { health: "server", traffic: "network", links: "apps" };  // addresses from version 1
+  const ALIAS = { health: "server", traffic: "network", links: "apps", access: "security" };  // older addresses
   const byId = {};
   SECTIONS.forEach((sec) => sec.pages.forEach(([id, name, every]) => { byId[id] = { id, name, every, sec }; }));
   const $ = (id) => document.getElementById(id);
   const nav = $("nav"), view = $("view"), head = $("head"), stamp = $("stamp"), dlg = $("dlg");
   const phone = matchMedia("(max-width: 760px)");
-  let current = null, route = null, timer = null, lastOk = 0, seq = 0, devFilter = "all";
+  let current = null, route = null, timer = null, lastOk = 0, seq = 0;
 
   const mask = (n, size) => `<span class="ic" style="width:${size}px;height:${size}px;background:currentColor;` +
     `-webkit-mask-image:url(${MDI(n)});mask-image:url(${MDI(n)})"></span>`;
@@ -95,7 +95,6 @@
         if (el) el.scrollIntoView({ block: "start" });
       }
       fillLinks(view);
-      filterDevices();
       badge(+r.headers.get("X-Open-Incidents") || 0);
       lastOk = Date.now();
       stamp.textContent = `Live, ${clock(new Date())}`;
@@ -254,40 +253,13 @@
     });
   }
 
-  // ---- Access page
-  function filterDevices() {
-    view.querySelectorAll("[data-devf]").forEach((b) => {
-      b.classList.toggle("on", b.dataset.devf === devFilter);
-      b.setAttribute("aria-pressed", b.dataset.devf === devFilter);
-    });
-    view.querySelectorAll("[data-kinds]").forEach((d) => { d.hidden = devFilter !== "all" && !d.dataset.kinds.split(" ").includes(devFilter); });
-  }
+  // ---- sign out every device
   document.addEventListener("click", async (ev) => {
-    const f = ev.target.closest("[data-devf]");
-    if (f) { devFilter = f.dataset.devf; filterDevices(); return; }
-    if (ev.target.closest("[data-signout-all]")) {
-      if (await ask({ title: "Sign out every device?", text: "Everyone, you too, has to enter the password again. Saved PINs are forgotten as well.", ok: "Sign out" })) {
-        api("/api/signout-all").then(() => location.reload(), (e) => toast(e.message));
-      }
-      return;
+    if (!ev.target.closest("[data-signout-all]")) return;
+    if (await ask({ title: "Sign out every device?", text: "Everyone, you too, has to enter the password again. Saved PINs are forgotten as well.", ok: "Sign out" })) {
+      api("/api/signout-all").then(() => location.reload(), (e) => toast(e.message));
     }
-    const b = ev.target.closest("[data-access]");
-    if (!b) return;
-    const { access: what, mac, name } = b.dataset, who = name || "this device";
-    const answer = what === "allow"
-      ? await ask({ title: "Allow this device?", text: "It will be able to open your apps. Give it a name so you know it later.", ok: "Allow", label: "Name", value: name })
-      : await ask({ title: `Block ${who}?`, ok: "Block", text: "you" in b.dataset
-        ? "This is the device you are using now. You would lose this page and need SSH or another allowed device to undo it."
-        : "It keeps its internet, but can't open your apps. Pages it already has open may work a little longer." });
-    if (!answer) return;
-    try {
-      await api("/api/access", { do: what, mac, name: what === "allow" ? answer : "" });
-      toast(what === "allow" ? `Allowing ${answer}` : `Blocking ${who}`);
-      setTimeout(() => load(false), 2500);
-    } catch (e) { toast(e.message); }
-    load(false);
   });
-
   // ---- chart values on hover or touch
   const tip = $("tip");
   document.addEventListener("pointermove", (ev) => {

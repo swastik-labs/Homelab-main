@@ -20,12 +20,11 @@ from collections import deque
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import access
 import incidents
 import links
 import panels
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 MOCK = os.environ.get("MOCK") == "1"
 NAME = (os.environ.get("DASHBOARD_NAME") or "homelab").strip()[:40]
 HOSTFS = os.environ.get("HOSTFS", "/hostfs")
@@ -1183,10 +1182,6 @@ def attention_items():
             out.append((UNK, p["title"], f"{p['detail']}, {why}", p["tab"]))
         else:
             out.append((p["level"], p["title"], p["detail"], p["tab"]))
-    new = ACCESS.new_devices()
-    if new:
-        out.append((WARN, "New device on your Wi-Fi" if len(new) == 1 else f"{len(new)} new devices on your Wi-Fi",
-                    "Can't open your apps until you allow it", "access"))
     return out
 
 
@@ -1540,7 +1535,6 @@ def capture(p):
 
 
 STORE = incidents.Store(DATA_DIR)
-ACCESS = access.Access(os.environ.get("ACCESS_STATE") or HOSTFS + "/var/lib/homelab-access/state.json", DATA_DIR, MOCK)
 MONITOR = incidents.Monitor(STORE, NTFY, capture, error_rule)
 
 
@@ -1827,9 +1821,6 @@ class Handler(BaseHTTPRequestHandler):
                 body, ctype = container_logs_page(path.rsplit("/", 1)[1]).encode(), "text/html; charset=utf-8"
             elif path == "/incidents":
                 body, ctype = json.dumps(STORE.list(since=time.time() - 30 * 86400)).encode(), "application/json"
-            elif path == "/panel/access":
-                body = panels.panel_access(ACCESS.view(self.client_address[0]), bool(PASSWORD)).encode()
-                ctype = "text/html; charset=utf-8"
             elif path == "/panel/performance":
                 q = urllib.parse.parse_qs(self.path.partition("?")[2])
                 body, ctype = performance_page((q.get("range") or ["24h"])[0]).encode(), "text/html; charset=utf-8"
@@ -1868,25 +1859,6 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code, obj, cookie=None):
         self._send(code, json.dumps(obj).encode(), "application/json", cookie)
 
-    def _access(self, data):
-        """Allow or block a device. Never without a password: otherwise any device could allow itself."""
-        if not PASSWORD:
-            return self._json(403, {"error": "Set DASHBOARD_PASSWORD first"})
-        do, name = data.get("do"), " ".join(str(data.get("name") or "").split())
-        try:
-            dev = ACCESS.request(do, data.get("mac"), name)
-        except ValueError as e:
-            return self._json(400, {"error": str(e)})
-        except OSError as e:
-            print(f"access request failed: {e}", flush=True)
-            return self._json(500, {"error": "Couldn't save the request"})
-        if NTFY.enabled:
-            who = name or dev["name"] or "Unnamed device"
-            threading.Thread(target=lambda: NTFY.send(f"{who}: {'allow' if do == 'allow' else 'block'} requested",
-                                                      f"{dev['mac']}. Changed from the dashboard's Access page.", "high",
-                                                      ["lock"]), daemon=True).start()
-        return self._json(200, {"ok": True})
-
     def do_POST(self):
         """Write actions (ignore/mute rules). Always need a custom header, so other websites can't trigger
         them (a cross-site request can't add the header without CORS); plus the PIN cookie if a PIN is set."""
@@ -1923,8 +1895,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "No password is set"})
             sign_out_everyone()
             return self._json(200, {"ok": True}, f"{VIEW_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax")
-        if path == "/api/access":
-            return self._access(data)
         if path == "/api/login":
             if not ADMIN_PIN:
                 return self._json(200, {"ok": True})

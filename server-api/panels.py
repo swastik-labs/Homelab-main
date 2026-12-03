@@ -611,7 +611,7 @@ def panel_docker(d):
                 + box("All containers", table, "Press a container to see its logs. Stopped worlds and apps you switched off are not counted."))
 
 
-# ------------------------------------------------------------------ Access: security
+# ------------------------------------------------------------------ Security
 def panel_security(s, has_password=False, has_pin=False):
     s = s if ok_dict(s) else {}
     f, ufw, pl = s.get("failed_ssh_24h"), s.get("ufw"), s.get("playit")
@@ -626,62 +626,6 @@ def panel_security(s, has_password=False, has_pin=False):
     return page("security", half(box("Server", server, "To turn the firewall on, run <code>sudo ufw allow OpenSSH</code>, then <code>sudo ufw enable</code>. "
                                      "Ports published by Docker skip ufw." if ufw == "disabled" else "Ports published by Docker skip ufw."),
                                  box("This dashboard", login, "" if has_password else "Set DASHBOARD_PASSWORD to add a login.")))
-
-
-# ------------------------------------------------------------------ Access: devices
-def seen_text(d):
-    if d["online"]:
-        return "Online"
-    if not d["last"]:
-        return "Not seen yet"
-    return f"Seen {ago(datetime.fromtimestamp(d['last']).astimezone().isoformat())}"
-
-
-def panel_access(v, has_password):
-    how = box("How this works", '<p class="mut">Your server looks for devices on your Wi-Fi every 2 minutes. Only allowed ones can open your apps. A blocked '
-              "device keeps its internet. SSH stays open, so you can't lock yourself out.</p>"
-              '<p class="mut">Turning blocking on or off is done on the server: <code>sudo homelab-access try</code> (5 minutes, then it undoes itself), '
-              "<code>sudo homelab-access on</code> and <code>sudo homelab-access off</code>.</p>"
-              '<p class="mut">Phones can use a different address for each Wi-Fi. If a phone changes it, it shows up as a new device. '
-              "Turn off the private or random Wi-Fi address for your home Wi-Fi to stop that.</p>")
-    if v is None:
-        return page("access", box("Not set up yet", "<p>This page needs a small helper on the server that looks for devices and does the blocking. "
-                                  'The README has the commands, under "Only allow your own devices".</p>') + how)
-    top = ""
-    if v["stale"]:
-        top += box("The helper stopped answering", "<p>This list may be old. Check it on the server: <code>systemctl status homelab-access-sync.timer</code></p>")
-    if not v["on"]:
-        top += box("Blocking is off", "<p>Any device on your Wi-Fi can open your apps. Allow your own devices below first, then run "
-                   "<code>sudo homelab-access try</code> on the server.</p>")
-    elif not v["boot"]:
-        top += box("Blocking is on for now", "<p>It is not set to come back after a restart. To keep it, run <code>sudo homelab-access on</code>.</p>")
-    if not has_password:
-        top += box("Set a password to change devices", "<p>Without DASHBOARD_PASSWORD, any device could allow itself, so the buttons are off.</p>")
-    rows_ = []
-    for d in v["devices"]:
-        name = esc(d["name"] or ("Router" if d["router"] else "Unknown device"))
-        title = name + (" " + tag("New", "warn") if d["new"] else "") + (" " + tag("This device") if d["you"] else "")
-        sub = f'{seen_text(d)}{", " + esc(d["ip"]) if d["ip"] else ""}<span class="wide">{d["mac"]}{", private address" if d["private"] else ""}</span>'
-        if d["error"]:
-            sub += f'<span class="err">{esc(d["error"])}</span>'
-        st = tag("Allowed", "ok") if d["allowed"] else tag("Router") if d["router"] else tag("Blocked" if v["on"] else "Not allowed")
-        btn = ""
-        if d["waiting"]:
-            btn = tag("Working")
-        elif not d["router"]:
-            do = "block" if d["allowed"] else "allow"
-            btn = (f'<button type="button" class="btn{" pri" if d["new"] else ""}" data-access="{do}" data-mac="{d["mac"]}" data-name="{esc(d["name"])}"'
-                   f'{" data-you" if d["you"] else ""}{"" if has_password and not v["stale"] else " disabled"}>{"Block" if d["allowed"] else "Allow"}</button>')
-        kinds = " ".join(k for k, on in (("online", d["online"]), ("allowed", d["allowed"]), ("blocked", not d["allowed"] and not d["router"])) if on)
-        dot = f'<span class="dot" style="--c:var(--{"ok" if d["online"] else "line"})"></span>'
-        rows_.append(f'<div class="item dev" data-kinds="{kinds}">{dot}<div class="g"><b>{title}</b><span>{sub}</span></div>'
-                     f'<span class="wide">{st}</span>{btn}</div>')
-    ds = v["devices"]
-    chips = '<div class="chips" role="group" aria-label="Filter devices">' + "".join(
-        f'<button type="button" class="chip" data-devf="{k}">{t} {n}</button>' for k, t, n in (
-            ("all", "All", len(ds)), ("online", "Online", sum(d["online"] for d in ds)), ("allowed", "Allowed", sum(d["allowed"] for d in ds)),
-            ("blocked", "Blocked" if v["on"] else "Not allowed", sum(not d["allowed"] and not d["router"] for d in ds)))) + "</div>"
-    return page("access", top + chips + box("Devices on your Wi-Fi", "".join(rows_) or '<p class="empty">The first scan is running.</p>') + how)
 
 
 # ------------------------------------------------------------------ Home
