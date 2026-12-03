@@ -20,11 +20,12 @@ from collections import deque
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import access
 import incidents
 import links
 import panels
 
-VERSION = "1.0.1"
+VERSION = "2.0.0"
 MOCK = os.environ.get("MOCK") == "1"
 NAME = (os.environ.get("DASHBOARD_NAME") or "homelab").strip()[:40]
 HOSTFS = os.environ.get("HOSTFS", "/hostfs")
@@ -48,6 +49,10 @@ except ValueError:
 HEAT_QUIET_WINDOW = (os.environ.get("HEAT_QUIET_WINDOW") or "").strip()   # e.g. "02:55-03:15": planned nightly jobs
 RUNNER_DIR = (os.environ.get("RUNNER_DIR") or "").strip()                 # host path of the runner (its _diag logs)
 ADMIN_PIN = (os.environ.get("DASHBOARD_ADMIN_PIN") or "").strip()  # optional: unset = anyone who can open it may ignore
+PASSWORD = (os.environ.get("DASHBOARD_PASSWORD") or "").strip()   # optional: set = nothing is shown without signing in
+# where the internet check connects to (port 443), every 5 minutes; "off" switches it off
+NET_CHECK = (os.environ.get("INTERNET_CHECK_HOST") or "1.1.1.1").strip()
+NET_CHECK = "" if NET_CHECK.lower() == "off" else NET_CHECK
 NTFY = incidents.Notifier(os.environ.get("NTFY_URL"), os.environ.get("NTFY_TOKEN"),
                           os.environ.get("NTFY_TOPIC") or "server-alerts",
                           os.environ.get("DASHBOARD_PUBLIC_URL") or "")
@@ -260,6 +265,82 @@ def health_system():
     res["last_reboot"] = iso(btime)
     res["cpu_temp_c"] = cpu_temp()
     return res
+
+
+# ---------------------------------------------------------------- live numbers for the Server pages
+_live_prev = {"cores": None, "net": None, "t": None}
+
+
+def core_times():
+    out = []
+    for line in (read(f"{PROC}/stat", "") or "").splitlines():
+        if re.match(r"cpu\d", line):
+            v = [int(x) for x in line.split()[1:]]
+            out.append((sum(v[:8]), v[3] + (v[4] if len(v) > 4 else 0)))
+    return out
+
+
+def net_bytes():
+    """Bytes received and sent by the host's real network cards (process 1 = the host, thanks to pid: host)."""
+    rx = tx = 0
+    seen = False
+    for line in (read(f"{PROC}/1/net/dev", "") or "").splitlines():
+        name, sep, rest = line.partition(":")
+        f = rest.split()
+        if sep and re.match(r"(en|eth|wl)", name.strip()) and len(f) >= 9:
+            rx, tx, seen = rx + int(f[0]), tx + int(f[8]), True
+    return (rx, tx) if seen else None
+
+
+@cached(5)
+def performance():
+    """Per-core load, load average, swap and the network speed since the previous call."""
+    if MOCK:
+        return {"cores": [jitter(v, 0.5) for v in (21, 9, 14, 12)], "load": [0.62, 0.58, 0.51], "swap_used": 80_000_000,
+                "swap_total": 2_000_000_000, "rx_rate": int(jitter(1.2e6, 0.4)), "tx_rate": int(jitter(3e5, 0.4))}
+    prev = _live_prev
+    if prev["t"] is None or time.time() - prev["t"] > 120:  # nothing recent to compare with: take a short sample
+        prev.update(cores=core_times(), net=net_bytes(), t=time.time())
+        time.sleep(0.5)
+    cores, net, now = core_times(), net_bytes(), time.time()
+    secs = max(now - prev["t"], 0.1)
+    res = {"cores": [round(100 * ((t - pt) - (i - pi)) / (t - pt), 1) if t > pt else 0.0
+                     for (t, i), (pt, pi) in zip(cores, prev["cores"] or [])], "rx_rate": None, "tx_rate": None}
+    if net and prev["net"]:
+        res.update(rx_rate=max(0, int((net[0] - prev["net"][0]) / secs)), tx_rate=max(0, int((net[1] - prev["net"][1]) / secs)))
+    prev.update(cores=cores, net=net, t=now)
+    load = (read(f"{PROC}/loadavg") or "").split()[:3]
+    res["load"] = [float(x) for x in load] if len(load) == 3 else None
+    mem = dict(re.findall(r"^(SwapTotal|SwapFree):\s+(\d+)", read(f"{PROC}/meminfo", "") or "", re.M))
+    total = int(mem.get("SwapTotal", 0)) * 1024
+    res.update(swap_total=total, swap_used=total - int(mem.get("SwapFree", 0)) * 1024)
+    return res
+
+
+@cached(30)
+def machine():
+    """What this server is, and which system services are running."""
+    if MOCK:
+        return {"os": "Ubuntu 26.04 LTS", "cpu": "Example laptop processor", "services": [
+            {"name": "Docker", "what": "Runs your apps", "state": "running"}, {"name": "SSH", "what": "Remote login", "state": "running"},
+            {"name": "Tailscale", "what": "Access from outside", "state": "running"},
+            {"name": "playit", "what": "Minecraft tunnel", "state": "running"}]}
+    m = re.search(r'^PRETTY_NAME="?([^"\n]+)', read(f"{HOSTFS}/etc/os-release", "") or "", re.M)
+    c = re.search(r"^model name\s*:\s*(.+)$", read(f"{PROC}/cpuinfo", "") or "", re.M)
+    names = {n for _, n, _ in list_procs()}
+    svc = []
+
+    def add(name, what, proc, installed=True, missing="stopped"):
+        up = any(n.startswith(proc) for n in names)
+        if up or installed:
+            svc.append({"name": name, "what": what, "state": "running" if up else missing})
+    if names:
+        add("Docker", "Runs your apps", "dockerd")
+        add("SSH", "Remote login", "sshd", missing="on demand")  # Ubuntu starts sshd when someone connects
+        add("Tailscale", "Access from outside", "tailscaled", os.path.isdir(f"{HOSTFS}/var/lib/tailscale"))
+        add("playit", "Minecraft tunnel", "playit", False)
+        add("Cloudflare Tunnel", "Can make apps reachable from the internet", "cloudflared", False)
+    return {"os": m.group(1) if m else None, "cpu": c.group(1).strip() if c else None, "services": svc}
 
 
 # ---------------------------------------------------------------- /health/battery
@@ -970,30 +1051,30 @@ def problems():
     if heat:
         priority, detail = heat
         add("cpu_hot", "metric", "cpu_hot", "CPU temperature", lvl(t, 80, 90), priority, "Processor is hot", detail,
-            "health", fingerprint=f"{t // 5}")
+            "performance", fingerprint=f"{t // 5}")
     for key, name, title, warn, bad in (("ram_percent", "ram_high", "Memory almost full", 90, 95),
                                          ("disk_percent", "disk_high", "Disk almost full", 85, 95)):
         v = s.get(key)
         if v is not None and v >= warn:
             add(name, "metric", name, "RAM" if name == "ram_high" else "Disk", lvl(v, warn, bad), "high", title,
-                f"{v:.0f} % used", "health", fingerprint=f"{v // 5}")
+                f"{v:.0f} % used", "performance" if name == "ram_high" else "storage", fingerprint=f"{v // 5}")
     ssd = health_ssd()
     t = ssd.get("nvme_temp_c") if ok(ssd) else None
     if t is not None and t >= 65:
-        add("ssd_hot", "metric", "ssd_hot", "SSD temperature", lvl(t, 65, 75), "high", "SSD is hot", f"{t:.0f} °C", "health",
+        add("ssd_hot", "metric", "ssd_hot", "SSD temperature", lvl(t, 65, 75), "high", "SSD is hot", f"{t:.0f} °C", "storage",
             fingerprint=f"{t // 5}")
     b = health_battery()
     if ok(b) and (b.get("status") or "").lower() == "discharging":
         add("on_battery", "system", "on_battery", "Battery", BAD, "high", "Running on battery",
-            f"{b.get('charge_percent') or '?'} % left, check the charger / power", "health", fingerprint="batt")
+            f"{b.get('charge_percent') or '?'} % left, check the charger / power", "power", fingerprint="batt")
     u = health_updates()
     if ok(u):
         if u.get("reboot_required") == "yes":
-            add("reboot", "system", "reboot", "Ubuntu", WARN, "low", "Restart needed", u.get("reboot_pkgs") or "after updates", "health")
+            add("reboot", "system", "reboot", "Ubuntu", WARN, "low", "Restart needed", u.get("reboot_pkgs") or "after updates", "updates")
         n, sec_n = u.get("updates") or 0, u.get("security_updates") or 0
         if n:
             add("updates", "system", "updates", "Ubuntu", WARN, "low", "Updates waiting",
-                f"{n} update{'s' if n != 1 else ''}" + (f", {sec_n} security" if sec_n else ""), "health", fingerprint="updates")
+                f"{n} update{'s' if n != 1 else ''}" + (f", {sec_n} security" if sec_n else ""), "updates", fingerprint="updates")
     sec = security()
     if ok(sec):
         f = sec.get("failed_ssh_24h")
@@ -1099,9 +1180,13 @@ def attention_items():
     for p in problems():
         if p.get("ignored") or p["key"] in quiet:
             why = {"label": "ignored by label", "mute": "muted"}.get(p.get("ignored"), "ignored")
-            out.append((UNK, p["title"], f"{p['detail']} · {why}", p["tab"]))
+            out.append((UNK, p["title"], f"{p['detail']}, {why}", p["tab"]))
         else:
             out.append((p["level"], p["title"], p["detail"], p["tab"]))
+    new = ACCESS.new_devices()
+    if new:
+        out.append((WARN, "New device on your Wi-Fi" if len(new) == 1 else f"{len(new)} new devices on your Wi-Fi",
+                    "Can't open your apps until you allow it", "access"))
     return out
 
 
@@ -1234,6 +1319,62 @@ def token_ok(token, now=None):
         return False
     good = hmac.new(_auth_key(), exp.encode(), hashlib.sha256).hexdigest()
     return hmac.compare_digest(good, sig)
+
+
+VIEW_COOKIE = "dash_view"
+
+
+def _view_key():
+    return hmac.new(_auth_key(), b"view:" + hashlib.sha256(PASSWORD.encode()).digest(), hashlib.sha256).digest()
+
+
+def issue_view(now=None):
+    exp = str(int((now or time.time()) + ADMIN_DAYS * 86400))
+    return f"{exp}.{hmac.new(_view_key(), exp.encode(), hashlib.sha256).hexdigest()}"
+
+
+def cookie_value(headers, name):
+    for part in (headers.get("Cookie") or "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == name:
+            return v
+    return ""
+
+
+def signed_in(headers, now=None):
+    """True when this browser may see the dashboard (always, if no DASHBOARD_PASSWORD is set)."""
+    if not PASSWORD:
+        return True
+    exp, _, sig = cookie_value(headers, VIEW_COOKIE).partition(".")
+    if not re.fullmatch(r"[0-9]{1,12}", exp) or int(exp) < (now or time.time()):
+        return False
+    good = hmac.new(_view_key(), exp.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(good.encode(), sig.encode("utf-8", "replace"))
+
+
+def check_password(pw):
+    return bool(PASSWORD) and hmac.compare_digest(hashlib.sha256(str(pw).encode("utf-8", "replace")).digest(),
+                                                  hashlib.sha256(PASSWORD.encode()).digest())
+
+
+def sign_out_everyone():
+    STORE.kv_set("auth_secret", secrets.token_hex(32))
+
+
+_login_alert = [0.0]
+
+
+def warn_about_logins(ip):
+    """One phone alert an hour at most, when someone keeps getting the password wrong."""
+    with _fail_lock:
+        mine = sum(1 for t in _fails.get(ip, []) if time.time() - t < 900)
+        if mine < 5 or time.time() - _login_alert[0] < 3600:
+            return
+        _login_alert[0] = time.time()
+    if NTFY.enabled:
+        threading.Thread(target=lambda: NTFY.send("Wrong dashboard passwords", f"5 wrong tries from {ip} in 15 minutes. "
+                                                  "That address is locked out for a while.", "high", ["warning"]),
+                         daemon=True).start()
 
 
 def admin_state(headers):
@@ -1399,6 +1540,7 @@ def capture(p):
 
 
 STORE = incidents.Store(DATA_DIR)
+ACCESS = access.Access(os.environ.get("ACCESS_STATE") or HOSTFS + "/var/lib/homelab-access/state.json", DATA_DIR, MOCK)
 MONITOR = incidents.Monitor(STORE, NTFY, capture, error_rule)
 
 
@@ -1647,7 +1789,7 @@ ROUTES = {
     "/health/updates": health_updates, "/energy": energy, "/traffic": traffic, "/docker": docker,
     "/immich": immich, "/github": github, "/security": security, "/tracker": tracker,
     "/links": links_data,
-    "/problems": problems,
+    "/problems": problems, "/performance": performance, "/machine": machine,
 }
 
 
@@ -1666,6 +1808,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
         status = 200
+        panels.VIEW.small = "vw=s" in self.path.partition("?")[2].split("&")
+        if path not in PUBLIC and not signed_in(self.headers):
+            if path == "/":
+                path = "/login"
+            else:
+                return self._json(401, {"error": "Sign in first"})
         try:
             if path in STATIC:
                 body, ctype = static_file(path)
@@ -1679,6 +1827,12 @@ class Handler(BaseHTTPRequestHandler):
                 body, ctype = container_logs_page(path.rsplit("/", 1)[1]).encode(), "text/html; charset=utf-8"
             elif path == "/incidents":
                 body, ctype = json.dumps(STORE.list(since=time.time() - 30 * 86400)).encode(), "application/json"
+            elif path == "/panel/access":
+                body = panels.panel_access(ACCESS.view(self.client_address[0]), bool(PASSWORD)).encode()
+                ctype = "text/html; charset=utf-8"
+            elif path == "/panel/performance":
+                q = urllib.parse.parse_qs(self.path.partition("?")[2])
+                body, ctype = performance_page((q.get("range") or ["24h"])[0]).encode(), "text/html; charset=utf-8"
             elif path.startswith("/panel/") and path[7:] in PANEL_RENDERERS:
                 body, ctype = PANEL_RENDERERS[path[7:]]().encode(), "text/html; charset=utf-8"
             elif path == "/healthz":
@@ -1702,6 +1856,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             for k, v in SECURITY_HEADERS:
                 self.send_header(k, v)
+            if self.path.startswith("/panel/") and status == 200:
+                self.send_header("X-Open-Incidents", str(len(STORE.list(status="open"))))  # badge in the menu
             if cookie is not None:
                 self.send_header("Set-Cookie", cookie)
             self.end_headers()
@@ -1711,6 +1867,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, code, obj, cookie=None):
         self._send(code, json.dumps(obj).encode(), "application/json", cookie)
+
+    def _access(self, data):
+        """Allow or block a device. Never without a password: otherwise any device could allow itself."""
+        if not PASSWORD:
+            return self._json(403, {"error": "Set DASHBOARD_PASSWORD first"})
+        do, name = data.get("do"), " ".join(str(data.get("name") or "").split())
+        try:
+            dev = ACCESS.request(do, data.get("mac"), name)
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        except OSError as e:
+            print(f"access request failed: {e}", flush=True)
+            return self._json(500, {"error": "Couldn't save the request"})
+        if NTFY.enabled:
+            who = name or dev["name"] or "Unnamed device"
+            threading.Thread(target=lambda: NTFY.send(f"{who}: {'allow' if do == 'allow' else 'block'} requested",
+                                                      f"{dev['mac']}. Changed from the dashboard's Access page.", "high",
+                                                      ["lock"]), daemon=True).start()
+        return self._json(200, {"ok": True})
 
     def do_POST(self):
         """Write actions (ignore/mute rules). Always need a custom header, so other websites can't trigger
@@ -1728,6 +1903,28 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._json(400, {"error": "bad json"})
         ip = self.client_address[0]
+        if path == "/api/signin":
+            if not PASSWORD:
+                return self._json(200, {"ok": True})
+            if not pin_attempt_allowed(ip):
+                return self._json(429, {"error": "Too many tries. Wait 15 minutes."})
+            if not check_password(data.get("password", "")):
+                pin_failed(ip)
+                warn_about_logins(ip)
+                time.sleep(0.5)
+                return self._json(401, {"error": "Wrong password"})
+            return self._json(200, {"ok": True}, f"{VIEW_COOKIE}={issue_view()}; Max-Age={ADMIN_DAYS * 86400}; Path=/; HttpOnly; SameSite=Lax")
+        if path == "/api/signout":
+            return self._json(200, {"ok": True}, f"{VIEW_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax")
+        if not signed_in(self.headers):
+            return self._json(401, {"error": "Sign in first"})
+        if path == "/api/signout-all":
+            if not PASSWORD:
+                return self._json(400, {"error": "No password is set"})
+            sign_out_everyone()
+            return self._json(200, {"ok": True}, f"{VIEW_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax")
+        if path == "/api/access":
+            return self._access(data)
         if path == "/api/login":
             if not ADMIN_PIN:
                 return self._json(200, {"ok": True})
@@ -1798,27 +1995,115 @@ def _rows_with_live():
     return d.get("rows") or [], d.get("live")
 
 
+RANGES = {"1h": 3600, "24h": 86400, "7d": 7 * 86400}
+
+
+def performance_page(rng):
+    rng = rng if rng in RANGES else "24h"
+    since = time.time() - RANGES[rng]
+    if rng == "1h":
+        h = [x for x in (mock_history() if MOCK else list(HISTORY)) if x[0] >= since]
+    else:
+        h = samples(since)
+    return panels.panel_performance(health_system(), performance(), h[::max(1, len(h) // 240)], rng)
+
+
+def samples(since):
+    if not MOCK:
+        return STORE.samples(since)
+    rnd, now = random.Random(3), time.time()
+    out = []
+    for i in range(int((now - since) // 300)):
+        t = since + i * 300
+        busy = 1.0 if 18 <= datetime.fromtimestamp(t).hour <= 23 else 0.3
+        cpu = 6 + 18 * busy + rnd.uniform(-4, 8)
+        out.append((t, round(cpu, 1), round(50 + 6 * busy + rnd.uniform(-2, 2), 1), round(44 + cpu * 0.35, 1),
+                    None if 400 <= (now - t) // 300 < 403 else round(rnd.uniform(7, 14), 1), int(1.1e11 - (now - t) * 5000)))
+    return out
+
+
+def internet_delay():
+    """ms to open a connection to the internet (best of 3), or None when nothing answers."""
+    best = None
+    for _ in range(3):
+        t = time.time()
+        try:
+            socket.create_connection((NET_CHECK, 443), timeout=2).close()
+            ms = (time.time() - t) * 1000
+            best = ms if best is None else min(best, ms)
+        except OSError:
+            pass
+    return round(best, 1) if best is not None else None
+
+
+@cached(120)
+def week():
+    """What the saved samples say: internet delay and outages (7 days), disk growth and time up (30 days)."""
+    now = time.time()
+    s = samples(now - 30 * 86400)
+    w = [x for x in s if x[0] >= now - 7 * 86400]
+    out = {"delay": None, "outages": None, "longest": 0, "growth_week": None, "up": None, "power_cuts": None}
+    if NET_CHECK and w:
+        runs, n = [], 0
+        for x in [*w, (0, 0, 0, 0, 0, 0)]:
+            if x[4] is None:
+                n += 1
+            elif n:
+                runs.append(n)
+                n = 0
+        out.update(delay=next((x[4] for x in reversed(w) if x[4] is not None), None) if w[-1][4] is not None else None,
+                   outages=len(runs), longest=max(runs, default=0) * 5)
+    d = [(x[0], x[5]) for x in s if x[5]]
+    if d and d[-1][0] - d[0][0] >= 3 * 86400:
+        out["growth_week"] = (d[-1][1] - d[0][1]) / (d[-1][0] - d[0][0]) * 7 * 86400
+    if s and now - s[0][0] >= 86400:
+        out["up"] = min(100.0, 100 * len(s) * 300 / (now - s[0][0] + 300))
+    out["power_cuts"] = sum(1 for i in STORE.list(since=now - 30 * 86400) if i["type"] == "on_battery")
+    return out
+
+
+def save_sample():
+    """Every 5 minutes: the average of the last minutes plus the internet delay, kept 30 days in /data."""
+    h = [x for x in list(HISTORY) if x[0] >= time.time() - 300]
+
+    def avg(k):
+        v = [x[k] for x in h if x[k] is not None]
+        return round(sum(v) / len(v), 1) if v else None
+    s = health_system()
+    STORE.add_sample(time.time() // 300 * 300, avg(1), avg(2), avg(3), internet_delay() if NET_CHECK else None,
+                     s.get("disk_used_bytes") if ok(s) else None)
+
+
 PANEL_RENDERERS = {
-    "health": lambda: panels.panel_health(health_system(), health_battery(), health_ssd(), health_updates(), history()),
-    "power": lambda: panels.panel_power(energy(), *_rows_with_live(), RATE_INR),
-    "traffic": lambda: panels.panel_traffic(traffic(), *_rows_with_live()),
+    "server": lambda: panels.panel_server(health_system(), health_battery(), health_ssd(), health_updates(), machine(), tracker(), samples(time.time() - 86400), week()),
+    "performance": lambda: performance_page("24h"),
+    "storage": lambda: panels.panel_storage(health_system(), health_ssd(), docker(), immich(), week()),
+    "updates": lambda: panels.panel_updates(health_system(), health_updates()),
+    "minecraft": lambda: panels.panel_minecraft(docker(), security()),
+    "power": lambda: panels.panel_power(energy(), *_rows_with_live(), RATE_INR, bat=health_battery(), wk=week()),
+    "network": lambda: panels.panel_network(traffic(), *_rows_with_live(), performance(), week()),
     "immich": lambda: panels.panel_immich(immich()),
     "bots": lambda: panels.panel_bots(docker(), tracker(), github()),
     "docker": lambda: panels.panel_docker(docker()),
-    "security": lambda: panels.panel_security(security()),
+    "security": lambda: panels.panel_security(security(), bool(PASSWORD), bool(ADMIN_PIN)),
     "home": lambda: panels.panel_home(health_system(), health_battery(), history(), energy(), *_rows_with_live(),
                                       traffic(), docker(), immich(), github(), attention_items(), links_data(),
                                       {"items": STORE.list(since=time.time() - 7 * 86400, limit=20),
                                        "open": len(STORE.list(status="open"))}),
-    "links": lambda: panels.panel_links(links_data()),
+    "apps": lambda: panels.panel_links(links_data()),
 }
 
 
 def sampler():
     """One history sample per minute for the Server health charts (kept in memory, 24 h)."""
+    last = None
     while True:
         try:
             sample_history()
+            slot = time.time() // 300
+            if slot != last and not MOCK:
+                last = slot
+                save_sample()
         except Exception as e:
             print(f"history sample failed: {e}", flush=True)
         time.sleep(60)
@@ -1828,9 +2113,13 @@ WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/login": ("login.html", "text/html; charset=utf-8"),
+          "/login.js": ("login.js", "text/javascript; charset=utf-8"),
+          "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
           "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 
 
+PUBLIC = {"/login", "/login.js", "/theme.js", "/app.css", "/favicon.svg", "/healthz"}   # visible without signing in
 _static_cache = {}
 
 
@@ -1839,9 +2128,10 @@ def static_file(path):
         name, ctype = STATIC[path]  # fixed whitelist: no path traversal possible
         with open(os.path.join(WEB, name), "rb") as f:
             body = f.read()
-        if name == "index.html":
+        if name.endswith(".html"):
             from html import escape
-            body = body.replace(b"{{NAME}}", escape(NAME).encode()).replace(b"{{VERSION}}", VERSION.encode())
+            body = body.replace(b"{{NAME}}", escape(NAME).encode()).replace(b"{{VERSION}}", VERSION.encode())\
+                .replace(b"{{LOGIN}}", b"on" if PASSWORD else b"off")
         _static_cache[path] = (body, ctype)
     return _static_cache[path]
 

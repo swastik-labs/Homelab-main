@@ -7,16 +7,14 @@ import calendar
 import html
 import os
 import re
+import threading
 import time
 
 from incidents import is_error_line
 from datetime import date, datetime, timedelta
 
-OKC, WARNC, BADC, MUTED = "#4ade80", "#fbbf24", "#f87171", "#94a3b8"
+OKC, WARNC, BADC, MUTED = "var(--ok)", "var(--warn)", "var(--bad)", "var(--ink3)"
 LEVEL_COLOUR = {"ok": OKC, "warn": WARNC, "bad": BADC, None: MUTED}
-LEVEL_WORD = {"ok": "OK", "warn": "Check", "bad": "Problem", None: "Unknown"}
-ACCENT = {"home": "#38bdf8", "incidents": "#f87171", "links": "#94a3b8", "health": "#2dd4bf", "power": "#f59e0b", "traffic": "#38bdf8", "immich": "#f472b6",
-          "bots": "#a78bfa", "docker": "#60a5fa", "security": "#34d399"}
 MDI = "https://cdn.jsdelivr.net/npm/@mdi/svg@7.4.47/svg/{}.svg"
 esc = html.escape
 
@@ -80,13 +78,21 @@ def when(ts_iso):
 
 
 # ------------------------------------------------------------------ building blocks
-def icon(name, colour="var(--accent)", size=22):
+VIEW = threading.local()  # VIEW.small: this request comes from a phone-sized window (charts are drawn narrower)
+
+
+def small():
+    return getattr(VIEW, "small", False)
+
+
+def icon(name, colour="currentColor", size=20):
     return (f'<span class="ic" style="width:{size}px;height:{size}px;background:{colour};'
             f'-webkit-mask-image:url({MDI.format(name)});mask-image:url({MDI.format(name)})"></span>')
 
 
-def pill(lv, text=None):
-    return f'<span class="pill" style="--c:{LEVEL_COLOUR[lv]}">{esc(text or LEVEL_WORD[lv])}</span>'
+def tag(text, lv=None):
+    """Status label: quiet for normal things, coloured only when something needs you."""
+    return f'<span class="tag {lv or ""}">{esc(str(text))}</span>'
 
 
 CORES = os.cpu_count() or 1
@@ -101,40 +107,66 @@ def cpu_share(per_core, cores=None, short=False):
     return f"{pct} of CPU" if short else f"{pct} of CPU ({(per_core or 0) / 100:.1f} of {cores} cores)"
 
 
-def card(title, ic, body, lv="none", explain=None, span=1, extra_cls=""):
-    p = pill(lv) if lv != "none" else ""
-    ex = f'<p class="ex">{explain}</p>' if explain else ""
-    return (f'<section class="card s{span} {extra_cls}"><div class="hd">{icon(ic)}<h3>{esc(title)}</h3>{p}</div>'
-            f'{body}{ex}</section>')
+def box(title, body, note="", link=None):
+    """A card. title and note are trusted HTML written here; escape data before passing it in."""
+    a = f'<a href="{link[1]}">{link[0]}</a>' if link else ""
+    h = f'<div class="hh"><h2>{title}</h2>{a}</div>' if title else ""
+    n = f'<p class="note">{note}</p>' if note else ""
+    return f'<section class="box">{h}{body}{n}</section>'
 
 
-def big(value, unit="", lv=None, sub=None):
-    colour = f' style="color:{LEVEL_COLOUR[lv]}"' if lv else ""
-    u = f'<small>{esc(unit)}</small>' if unit else ""
-    s = f'<div class="sub">{sub}</div>' if sub else ""
-    return f'<div class="big"{colour}>{esc(str(value))}{u}</div>{s}'
+def half(*boxes):
+    return f'<div class="half">{"".join(boxes)}</div>'
 
 
-def bar(pct, lv, left="", right="", scale=None):
-    pct = max(0, min(100, pct or 0))
-    sc = f'<div class="scale">{scale}</div>' if scale else ""
-    return (f'<div class="barwrap"><div class="barlbl"><span>{left}</span><span>{right}</span></div>'
-            f'<div class="bar"><i style="width:{pct:.1f}%;background:{LEVEL_COLOUR[lv]}"></i></div>{sc}</div>')
+def item(title, sub="", end="", href="", ic=""):
+    el, at = ("a", f' href="{esc(href)}"') if href else ("div", "")
+    s = f"<span>{sub}</span>" if sub else ""
+    return f'<{el} class="item"{at}>{icon(ic) if ic else ""}<div class="g"><b>{title}</b>{s}</div>{end}</{el}>'
 
 
-def trend(cur, prev, label, up_is_bad=True, neutral=False):
+def val(title, sub, v):
+    return item(title, sub, f'<b class="num">{v}</b>')
+
+
+def figs(*cells):
+    """Big numbers side by side: (label, value, unit, note, level)."""
+    out = []
+    for c in cells:
+        label, v, unit, note, lv = (tuple(c) + ("", "", None))[:5] if len(c) < 5 else c
+        cls = f" {lv}" if lv in ("warn", "bad") else ""
+        out.append(f'<div><p>{label}</p><div class="fig{cls}">{esc(str(v))}<small>{unit}</small></div>'
+                   + (f"<p>{note}</p>" if note else "") + "</div>")
+    return f'<section class="box"><div class="figs">{"".join(out)}</div></section>'
+
+
+def meter(pct, lv=None):
+    return f'<div class="meter {lv if lv in ("warn", "bad") else ""}"><i style="width:{max(0, min(100, pct or 0)):.1f}%"></i></div>'
+
+
+def split(parts):
+    """One whole split into parts: (name, value, colour, text)."""
+    tot = sum(p[1] or 0 for p in parts) or 1
+    bars = "".join(f'<i style="flex:{(v or 0) / tot:.4f};background:{c}" data-tip="{esc(n)}: {esc(t)}"></i>' for n, v, c, t in parts if v)
+    leg = "".join(f'<span><i style="background:{c}"></i>{esc(n)} <b class="num">{esc(t)}</b></span>' for n, v, c, t in parts)
+    return f'<div class="split">{bars}</div><div class="legend">{leg}</div>'
+
+
+def trend(cur, prev, label):
     if cur is None or not prev:
-        return f'<span class="trend" style="--c:{MUTED}">no comparison yet</span>'
+        return ""
     ch = (cur - prev) / prev * 100
     if abs(ch) < 3:
-        return f'<span class="trend" style="--c:{MUTED}">≈ same as {esc(label)}</span>'
-    arrow = "↑" if ch > 0 else "↓"
-    c = MUTED if neutral else (WARNC if (ch > 0) == up_is_bad else OKC)
-    return f'<span class="trend" style="--c:{c}">{arrow} {abs(ch):.0f}% vs {esc(label)}</span>'
+        return f"About the same as {esc(label)}"
+    return f"{abs(ch):.0f}% {'more' if ch > 0 else 'less'} than {esc(label)}"
+
+
+def first_low(t):
+    return t[:1].lower() + t[1:]
 
 
 def smooth(values, buckets=48):
-    """Average long series into ~48 buckets so sparklines show the trend, not jitter."""
+    """Average long series into ~48 buckets so charts show the trend, not jitter."""
     if len(values) <= buckets:
         return values
     out, size = [], len(values) / buckets
@@ -144,33 +176,12 @@ def smooth(values, buckets=48):
     return out
 
 
-def spark(values, colour="var(--accent)", h=38):
-    values = smooth(list(values))
-    vals = [v for v in values if v is not None]
-    if len(vals) < 2:
-        return ""
-    lo, hi = min(vals), max(vals)
-    rng = (hi - lo) or 1
-    n = len(values)
-    pts = []
-    for i, v in enumerate(values):
-        if v is None:
-            continue
-        x = i / (n - 1) * 100
-        y = h - 3 - (v - lo) / rng * (h - 6)
-        pts.append(f"{x:.2f},{y:.2f}")
-    line = " ".join(pts)
-    return (f'<svg class="spark" viewBox="0 0 100 {h}" preserveAspectRatio="none">'
-            f'<polygon points="0,{h} {line} 100,{h}" fill="{colour}" opacity=".15"/>'
-            f'<polyline points="{line}" fill="none" stroke="{colour}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>')
-
-
 def nice_max(v):
     if v <= 0:
         return 1
     import math
     e = 10 ** math.floor(math.log10(v))
-    for m in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10):
+    for m in (1, 2, 4, 6, 8, 10):  # these divide into four clean steps
         if m * e >= v:
             return m * e
     return 10 * e
@@ -180,99 +191,96 @@ COLLECTING = "Collecting data, the first full day appears tomorrow"
 NO_LIVE = "No live reading yet"
 
 
-def bar_chart(labels, series, fmt, value_labels=None, avg=None, height=170, stacked=True, legend=None):
-    """series: list of (name, colour, values). Stacked bars, y grid, x labels, optional average line."""
+def bar_chart(labels, series, fmt, value_labels=None, avg=None, height=200, legend=None, what="Per day"):
+    """series: list of (name, colour, values), stacked. One label per bar only for short ranges; hover shows the rest."""
     n = len(labels)
     if n == 0:
-        return f'<p class="empty chart-empty">{COLLECTING}.</p>'
-    W, H, L, B, T = 640, height, 46, 22, 14
-    totals = [sum((s[2][i] or 0) for s in series) for i in range(n)] if stacked else \
-        [max((s[2][i] or 0) for s in series) for i in range(n)]
-    vmax = nice_max(max(totals) * 1.05 if totals else 1)
-    plot_w, plot_h = W - L - 6, H - B - T
-    slot = plot_w / n
-    bw = slot * (0.62 if n <= 10 else 0.72)
-    out = [f'<svg class="chart" viewBox="0 0 {W} {H}" role="img">']
-    for k in range(5):
-        v = vmax * k / 4
-        y = T + plot_h - plot_h * k / 4
-        out.append(f'<line x1="{L}" x2="{W - 6}" y1="{y:.1f}" y2="{y:.1f}" class="grid"/>'
-                   f'<text x="{L - 6}" y="{y + 3.5:.1f}" text-anchor="end" class="ax">{fmt(v)}</text>')
-    step = 1 if n <= 10 else (5 if n <= 31 else 7)
+        return f'<p class="empty">{COLLECTING}.</p>'
+    W, H, L, B, T = (340 if small() else 900), height, 52, 24, 18
+    totals = [sum((s[2][i] or 0) for s in series) for i in range(n)]
+    vmax = nice_max(max(totals) * 1.05)
+    pw, ph = W - L - 4, H - B - T
+    slot = pw / n
+    bw = min(24, slot * 0.64)
+    out = [f'<svg class="chart" viewBox="0 0 {W} {H}" role="img" aria-label="{esc(what)}">']
+    for k in range(0, 5, 2):
+        y = T + ph - ph * k / 4
+        out.append(f'<line x1="{L}" x2="{W}" y1="{y:.1f}" y2="{y:.1f}" class="gl"/>'
+                   f'<text x="{L - 8}" y="{y + 4:.1f}" text-anchor="end">{esc(fmt(vmax * k / 4))}</text>')
+    step = 1 if n <= 10 else (10 if small() else 5)
     for i, lab in enumerate(labels):
-        x = L + i * slot + (slot - bw) / 2
-        base = T + plot_h
-        tip = [f"{lab}"]
-        for name, colour, vals in series:
+        x, base, tip = L + i * slot + (slot - bw) / 2, T + ph, [lab]
+        for k, (name, colour, vals) in enumerate(series):
             v = vals[i] or 0
-            h = plot_h * v / vmax
-            y = base - h if stacked else T + plot_h - h
-            out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{max(h, 0.8):.1f}" rx="2" fill="{colour}">'
-                       f'<title>{esc(lab)} · {esc(name)}: {esc(fmt(v))}</title></rect>')
-            if stacked:
-                base -= h
+            h = ph * v / vmax
+            gap = 2 if k and h > 3 else 0  # a thin gap separates stacked parts
+            top, hh = base - h, max(h - gap, 0.8)
+            r = min(4, hh) if k == len(series) - 1 else 0
+            out.append(f'<path d="M{x:.1f} {top + hh:.1f}V{top + r:.1f}q0 {-r:.1f} {r:.1f} {-r:.1f}H{x + bw - r:.1f}'
+                       f'q{r:.1f} 0 {r:.1f} {r:.1f}V{top + hh:.1f}z" fill="{colour}"/>')
+            tip.append(f"{name}: {fmt(v)}")
+            base -= h
         if value_labels and n <= 10:
-            out.append(f'<text x="{x + bw / 2:.1f}" y="{T + plot_h - plot_h * totals[i] / vmax - 5:.1f}" '
-                       f'text-anchor="middle" class="vl">{esc(value_labels[i])}</text>')
-        if i % step == 0 or i == n - 1:
-            out.append(f'<text x="{x + bw / 2:.1f}" y="{H - 6}" text-anchor="middle" class="ax">{esc(lab)}</text>')
+            tip.append(value_labels[i])
+            if i == n - 1:
+                out.append(f'<text x="{x + bw / 2:.1f}" y="{base - 6:.1f}" text-anchor="middle" class="vl">{esc(value_labels[i])}</text>')
+        if i % step == 0:
+            out.append(f'<text x="{x + bw / 2:.1f}" y="{H - 6}" text-anchor="middle">{esc(lab.split()[0] if n <= 10 else lab)}</text>')
+        out.append(f'<rect x="{L + i * slot:.1f}" y="{T}" width="{slot:.1f}" height="{ph}" fill="transparent" data-tip="{esc(chr(10).join(tip))}"/>')
     if avg:
-        y = T + plot_h - plot_h * avg / vmax
-        out.append(f'<line x1="{L}" x2="{W - 6}" y1="{y:.1f}" y2="{y:.1f}" class="avg"/>'
-                   f'<text x="{W - 8}" y="{y - 4:.1f}" text-anchor="end" class="avgt">average {esc(fmt(avg))}</text>')
+        y = T + ph - ph * avg / vmax
+        out.append(f'<line x1="{L}" x2="{W}" y1="{y:.1f}" y2="{y:.1f}" class="avg"/>')
     out.append("</svg>")
-    leg = ""
-    if legend:
-        leg = '<div class="legend">' + "".join(
-            f'<span><i style="background:{c}"></i>{esc(nm)}</span>' for nm, c in legend) + "</div>"
+    leg = ('<div class="legend">' + "".join(f'<span><i style="background:{c}"></i>{esc(nm)}</span>' for nm, c in legend) + "</div>") if legend else ""
     return leg + "".join(out)
 
 
-def line_chart(times, series, height=220, ymax=None, unit="", W=1280):
+def line_chart(times, series, height=150, ymax=None, unit="", W=440):
     """series: list of (name, colour, values). times: unix timestamps. W ~ rendered width in px."""
-    times = smooth(list(times), 160)
-    series = [(n, c, smooth(list(v), 160)) for n, c, v in series]
-    pts = [i for i, t in enumerate(times)]
-    if len(pts) < 2:
+    W = 340 if small() else W
+    times = smooth(list(times), 96)
+    series = [(n, c, smooth(list(v), 96)) for n, c, v in series]
+    if len(times) < 2:
         return '<p class="empty">Collecting history. The chart appears after a few minutes.</p>'
-    H, L, B, T = height, 40, 22, 12
+    H, L, B, T = height, 40, 22, 10
     allv = [v for _, _, vs in series for v in vs if v is not None]
     vmax = ymax or nice_max(max(allv) * 1.1 if allv else 1)
-    plot_w, plot_h = W - L - 6, H - B - T
-    t0, t1 = times[0], times[-1]
-    span = (t1 - t0) or 1
-    out = [f'<svg class="chart" viewBox="0 0 {W} {H}" role="img">']
-    for k in range(5):
-        v = vmax * k / 4
-        y = T + plot_h - plot_h * k / 4
-        out.append(f'<line x1="{L}" x2="{W - 6}" y1="{y:.1f}" y2="{y:.1f}" class="grid"/>'
-                   f'<text x="{L - 6}" y="{y + 3.5:.1f}" text-anchor="end" class="ax">{v:.0f}{unit}</text>')
+    pw, ph = W - L - 6, H - B - T
+    t0 = times[0]
+    span = (times[-1] - t0) or 1
+    label = clock_txt if span < 2 * 86400 else lambda t: datetime.fromtimestamp(t).strftime("%a %d")
+    X = lambda t: L + (t - t0) / span * pw
+    Y = lambda v: T + ph - ph * min(v, vmax) / vmax
+    out = [f'<svg class="chart" viewBox="0 0 {W} {H}" role="img" aria-label="{esc(", ".join(n for n, _, _ in series))} over time">']
+    for k in (0, 0.5, 1):
+        out.append(f'<line x1="{L}" x2="{W}" y1="{Y(vmax * k):.1f}" y2="{Y(vmax * k):.1f}" class="gl"/>'
+                   f'<text x="{L - 8}" y="{Y(vmax * k) + 4:.1f}" text-anchor="end">{vmax * k:.0f}</text>')
     for name, colour, vals in series:
-        p = []
-        for t, v in zip(times, vals):
-            if v is None:
-                continue
-            x = L + (t - t0) / span * plot_w
-            y = T + plot_h - plot_h * min(v, vmax) / vmax
-            p.append(f"{x:.1f},{y:.1f}")
-        out.append(f'<polyline points="{" ".join(p)}" fill="none" stroke="{colour}" stroke-width="2" stroke-linejoin="round"/>')
-    for k in range(5):
-        t = t0 + span * k / 4
-        x = L + plot_w * k / 4
-        lab = datetime.fromtimestamp(t).strftime("%H:%M")
-        out.append(f'<text x="{x:.1f}" y="{H - 6}" text-anchor="{"start" if k == 0 else "end" if k == 4 else "middle"}" class="ax">{lab}</text>')
+        p = [(X(t), Y(v)) for t, v in zip(times, vals) if v is not None]
+        if not p:
+            continue
+        pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in p)
+        if len(series) == 1:
+            out.append(f'<polygon points="{p[0][0]:.1f},{T + ph} {pts} {p[-1][0]:.1f},{T + ph}" fill="{colour}" opacity=".1"/>')
+        out.append(f'<polyline points="{pts}" fill="none" stroke="{colour}" stroke-width="2" stroke-linejoin="round"/>'
+                   f'<circle cx="{p[-1][0]:.1f}" cy="{p[-1][1]:.1f}" r="4" fill="{colour}" class="end"/>')
+    for k in (0, 0.5, 1):
+        out.append(f'<text x="{L + pw * k:.1f}" y="{H - 4}" text-anchor="{"start" if k == 0 else "end" if k == 1 else "middle"}">'
+                   f'{label(t0 + span * k)}</text>')
+    w = pw / len(times)
+    for i, t in enumerate(times):
+        tip = [inc_when(t)] + [f"{n}: {vs[i]:.0f}{unit}" for n, _, vs in series if vs[i] is not None]
+        out.append(f'<rect x="{X(t) - w / 2:.1f}" y="0" width="{w:.1f}" height="{H - B}" fill="transparent" data-tip="{esc(chr(10).join(tip))}"/>')
     out.append("</svg>")
-    leg = '<div class="legend">' + "".join(
-        f'<span><i style="background:{c}"></i>{esc(nm)}</span>' for nm, c, _ in series) + "</div>"
+    leg = ""
+    if len(series) > 1:
+        leg = '<div class="legend">' + "".join(f'<span><i style="background:{c}"></i>{esc(nm)}</span>' for nm, c, _ in series) + "</div>"
     return leg + "".join(out)
-
-
-
 
 
 def page(section, body):
     """Panels are HTML fragments; the frontend (web/app.js) swaps them into the page."""
-    return f'<div class="panel" style="--accent:{ACCENT[section]}">{body}</div>'
+    return f'<div class="panel" data-page="{section}">{body}</div>'
 
 
 def row(k, v, lv=None):
@@ -284,91 +292,122 @@ def ok_dict(d):
     return isinstance(d, dict) and "error" not in d
 
 
-# ------------------------------------------------------------------ Server health
-def panel_health(sysd, bat, ssd, upd, history):
-    s = sysd if ok_dict(sysd) else {}
-    cards = []
-    hist_t = [h[0] for h in history]
-    cpu = s.get("cpu_percent")
-    lv = level(cpu, 70, 90)
-    cards.append(card("Processor load", "chip", big(f"{cpu:.0f}" if cpu is not None else "—", "% busy", lv)
-                      + bar(cpu, lv, "", "", "<span>idle</span><span>busy</span>")
-                      + spark([h[1] for h in history]),
-                      lv if cpu is not None else None,
-                      "How hard the processor is working. Short spikes are normal; staying above 70% for long means something is busy."))
-    t = s.get("cpu_temp_c")
-    lv = level(t, 75, 90)
-    cards.append(card("Processor temperature", "thermometer", big(f"{t:.0f}" if t is not None else "—", "°C", lv)
-                      + bar(((t or 30) - 30) / 70 * 100, lv, "", "", "<span>30 °C</span><span>75 °C warm</span><span>100 °C</span>")
-                      + spark([h[3] for h in history], LEVEL_COLOUR[lv] if lv else MUTED),
-                      lv if t is not None else None,
-                      "Laptop processors are fine up to about 80 °C. Higher for a long time means dust or poor airflow."))
-    rp = s.get("ram_percent")
-    lv = level(rp, 80, 92)
-    cards.append(card("Memory (RAM)", "memory", big(gb(s.get("ram_used_bytes")), f"of {gb(s.get('ram_total_bytes'))}", None)
-                      + bar(rp, lv, f"{rp:.0f}% in use" if rp is not None else "", f"{gb((s.get('ram_total_bytes') or 0) - (s.get('ram_used_bytes') or 0))} free")
-                      + spark([h[2] for h in history]),
-                      lv if rp is not None else None,
-                      "Working memory shared by all apps. Above 90% the server slows down and may stop apps."))
-    dp = s.get("disk_percent")
-    lv = level(dp, 80, 90)
-    free = (s.get("disk_total_bytes") or 0) - (s.get("disk_used_bytes") or 0)
-    cards.append(card("Disk space", "harddisk", big(gb(free) if dp is not None else "—", "free", None)
-                      + bar(dp, lv, f"{dp:.0f}% used" if dp is not None else "", f"{gb(s.get('disk_used_bytes'))} of {gb(s.get('disk_total_bytes'))}"),
-                      lv if dp is not None else None,
-                      "Space on the main drive (photos, apps, logs). Keep it under 85% used."))
-    # history chart
-    cards.append(card("Last 24 hours", "chart-line",
-                      line_chart(hist_t, [("Processor load %", "#2dd4bf", [h[1] for h in history]),
-                                          ("Memory used %", "#a78bfa", [h[2] for h in history]),
-                                          ("Temperature °C", "#fb923c", [h[3] for h in history])], ymax=100),
-                      "none", "Sampled every minute and kept in memory for 24 h, so the chart restarts empty after the dashboard restarts.", span=4))
-    # battery
-    b = bat if ok_dict(bat) else {}
-    ch, hl, st = b.get("charge_percent"), b.get("health_percent"), (b.get("status") or "").lower()
-    on_batt = st == "discharging"
-    lv_c = "bad" if on_batt else ("ok" if ch is not None else None)
-    lv_h = level(hl, 60, 40, False)
-    plug = {"full": "Plugged in, full", "charging": "Plugged in, charging", "discharging": "Running on battery!",
-            "not charging": "Plugged in"}.get(st, "Unknown")
-    cards.append(card("Battery", "battery-heart-variant",
-                      big(f"{ch:.0f}" if ch is not None else "—", "% charged", lv_c, esc(plug))
-                      + bar(ch, lv_c or "ok", "Charge", f"{ch:.0f}%" if ch is not None else "—")
-                      + bar(hl, lv_h, "Health vs new", f"{hl:.0f}%" if hl is not None else "—")
-                      + (f'<div class="sub" style="margin-top:8px">Charged {b["cycle_count"]} times so far</div>' if b.get("cycle_count") is not None else ""),
-                      "bad" if on_batt else (lv_h or None) if hl is not None else None,
-                      "The battery is the server's backup during power cuts. Health is how much it holds compared to new; below 60% backup time gets short."))
+def whole(v):
+    return "—" if v is None else f"{v:.0f}"
+
+
+def rate_txt(b):
+    if b is None:
+        return "—", ""
+    return (f"{b / 1e6:.1f}", "MB/s") if b >= 1e5 else (f"{b / 1e3:.0f}", "KB/s")
+
+
+def battery_text(b):
+    st = (b.get("status") or "").lower()
+    return {"full": "Plugged in, full", "charging": "Plugged in, charging", "discharging": "Running on battery",
+            "not charging": "Plugged in"}.get(st, "No battery found" if b.get("charge_percent") is None else "Unknown")
+
+
+# ------------------------------------------------------------------ Server
+def panel_server(sysd, bat, ssd, upd, mach, tr, history, wk=None):
+    s, b, u, m = (x if ok_dict(x) else {} for x in (sysd, bat, upd, mach))
     t2 = ssd.get("nvme_temp_c") if ok_dict(ssd) else None
-    lv = level(t2, 60, 70)
-    cards.append(card("SSD temperature", "expansion-card", big(f"{t2:.0f}" if t2 is not None else "—", "°C", lv)
-                      + bar(((t2 or 20) - 20) / 60 * 100, lv, "", "", "<span>20 °C</span><span>60 °C warm</span><span>80 °C</span>"),
-                      lv if t2 is not None else None,
-                      "The storage drive. Under 60 °C is healthy."))
-    u = upd if ok_dict(upd) else {}
-    n, sec, rr, esm = u.get("updates"), u.get("security_updates"), u.get("reboot_required"), u.get("esm_updates")
-    lv_u = None if n is None else ("warn" if n else "ok")
-    lv_r = None if rr is None else ("warn" if rr == "yes" else "ok")
-    worst = "warn" if "warn" in (lv_u, lv_r) else ("ok" if lv_u or lv_r else None)
-    cards.append(card("Updates and restarts", "package-up",
-                      big("Up to date" if n == 0 else (n if n is not None else "—"), "" if n == 0 else "updates waiting", lv_u)
-                      + '<div class="rows">'
-                      + row("Of these, security", "none" if not sec else f"{sec}", "warn" if sec else ("ok" if sec == 0 else None))
-                      + (row("With Ubuntu Pro", f"{esm} extra security fixes (optional)") if esm else "")
-                      + row("Restart needed", "Yes" + (f" ({esc(u['reboot_pkgs'])})" if u.get("reboot_pkgs") else "") if rr == "yes" else ("No" if rr == "no" else "—"), lv_r)
-                      + row("Last restart", f"{when(s.get('last_reboot'))} · {ago(s.get('last_reboot')) or ''}")
-                      + row("Running for", duration(s.get("uptime_seconds")))
-                      + "</div>",
-                      worst, "Install updates with <code>sudo apt update && sudo apt upgrade</code>. "
-                      "Ubuntu Pro (ESM) fixes are extra and optional; they are not counted as waiting updates.",
-                      ))
-    top = s.get("top_processes") or []
-    mx = max([p["cpu"] for p in top] + [1])
-    rows = "".join(f'<div class="row"><span class="k">{esc(p["name"])}</span><span class="v">{cpu_share(p["cpu"], short=True)}'
-                   f'<span class="mini"><i style="width:{p["cpu"] / mx * 100:.0f}%"></i></span></span></div>' for p in top)
-    cards.append(card("Busiest programs", "format-list-numbered", f'<div class="rows">{rows or "<p class=empty>—</p>"}</div>',
-                      "none", "Programs using the most processor time right now, as a share of the whole processor "
-                      f"({CORES} cores). Java is usually the Minecraft server."))
-    return page("health", f'<div class="grid">{"".join(cards)}</div>')
+    cpu, rp, dp, t = s.get("cpu_percent"), s.get("ram_percent"), s.get("disk_percent"), s.get("cpu_temp_c")
+    free = (s.get("disk_total_bytes") or 0) - (s.get("disk_used_bytes") or 0)
+    top = figs(("Processor", whole(cpu), "%", f"{CORES} cores", level(cpu, 70, 90)),
+               ("Memory", whole(rp), "%", f"{gb(s.get('ram_used_bytes'))} of {gb(s.get('ram_total_bytes'))}", level(rp, 80, 92)),
+               ("Disk", whole(dp), "%", f"{gb(free)} free" if dp is not None else "", level(dp, 80, 90)),
+               ("Temperature", whole(t), "°C", "Fine up to about 80", level(t, 75, 90)))
+    word = lambda lv: tag({"ok": "Good", "warn": "Check", "bad": "Problem"}.get(lv, "Unknown"), lv)
+    on_batt = (b.get("status") or "").lower() == "discharging"
+    n, sec, rr = u.get("updates"), u.get("security_updates"), u.get("reboot_required")
+    checks = (item("Temperature", f"Processor {whole(t)} °C, SSD {whole(t2)} °C",
+                   word(max((level(t, 75, 90), level(t2, 60, 70)), key=lambda x: {"bad": 3, "warn": 2, "ok": 1}.get(x, 0))), "#performance")
+              + item("Disk space", f"{gb(free)} free" if dp is not None else "Not readable", word(level(dp, 80, 90)), "#storage")
+              + item("Battery", battery_text(b), word("bad" if on_batt else level(b.get("health_percent"), 60, 40, False)), "#power")
+              + item("Updates", "Not readable" if n is None else f"{n} waiting, {sec or 0} for security" if n else "Up to date",
+                     tag("Restart needed", "warn") if rr == "yes" else tag("Unknown") if n is None else tag("To do", "warn") if n else tag("Good", "ok"), "#updates"))
+    svc = "".join(item(esc(x["name"]), esc(x["what"]), tag({"running": "Running", "stopped": "Stopped", "on demand": "Starts on demand"}[x["state"]],
+                                                           {"running": "ok", "stopped": "bad"}.get(x["state"])))
+                  for x in m.get("services") or [])
+    st = tr.get("status") if ok_dict(tr) else None
+    if st == "running" or st == "stale":
+        svc += item("Energy tracker", f"Last reading {ago(tr.get('last_update')) or 'unknown'}", tag("Running", "ok") if st == "running" else tag("Stuck", "warn"))
+    about = (val("System", "", esc(m.get("os") or "—")) + val("Processor", "", esc(m.get("cpu") or "—")) + val("Cores", "", CORES)
+             + val("Running for", f"Since {when(s.get('last_reboot'))}", duration(s.get("uptime_seconds")))
+             + val("Time up", "Since the dashboard started keeping count, 30 days at most", f"{wk['up']:.1f}%" if wk and wk.get("up") is not None else "Counting"))
+    return page("server", top + half(box("Health check", checks), box("System services", svc or '<p class="empty">Not readable.</p>'))
+                + half(box("Processor load, last 24 hours", line_chart([h[0] for h in history], [("Processor", "var(--c1)", [h[1] for h in history])], ymax=100, unit="%")),
+                       box("This machine", about)))
+
+
+def panel_performance(sysd, perf, hist, rng):
+    s, p = (x if ok_dict(x) else {} for x in (sysd, perf))
+    ts = [h[0] for h in hist]
+    chips = '<div class="chips" role="group" aria-label="Time range">' + "".join(
+        f'<a class="chip{" on" if rng == k else ""}" href="#performance?range={k}">{t}</a>' for k, t in (("1h", "1 hour"), ("24h", "24 hours"), ("7d", "7 days"))) + "</div>"
+
+    def chart(title, v, unit, k, name, u2, note):
+        return box(title, f'<div class="fig">{whole(v)}<small>{unit}</small></div>'
+                   + line_chart(ts, [(name, "var(--c1)", [h[k] for h in hist])], ymax=100, unit=u2), note)
+    cores = "".join(f'<div class="core"><span>Core {i + 1}</span>{meter(c, level(c, 80, 95))}<b class="num">{c:.0f}%</b></div>'
+                    for i, c in enumerate(p.get("cores") or []))
+    if p.get("swap_total"):
+        sw = 100 * p["swap_used"] / p["swap_total"]
+        cores += f'<div class="core"><span>Swap</span>{meter(sw, level(sw, 60, 90))}<b class="num">{sw:.0f}%</b></div>'
+    load = p.get("load")
+    top = "".join(val(esc(x["name"]), "", cpu_share(x["cpu"], short=True)) for x in s.get("top_processes") or [])
+    return page("performance", chips + half(
+        chart("Processor", s.get("cpu_percent"), "% busy", 1, "Processor", "%", "Short spikes are normal. Above 70% for long means something is busy."),
+        chart("Temperature", s.get("cpu_temp_c"), "°C", 3, "Temperature", " °C", "Laptop processors are fine up to about 80 °C."))
+        + half(chart("Memory", s.get("ram_percent"), "% used", 2, "Memory", "%", "Above 90% the server slows down and may stop apps."),
+               box("Each core", cores or '<p class="empty">Not readable.</p>',
+                   f"Load average {load[0]:.2f}, {load[1]:.2f}, {load[2]:.2f}. Above {CORES} means programs are waiting." if load else ""))
+        + box("Busiest programs", top or '<p class="empty">Nothing to show yet.</p>', f"Share of the whole processor ({CORES} cores)."))
+
+
+def growth_text(per_week, free):
+    if per_week is None:
+        return "The growth forecast appears after 3 days."
+    if per_week < 1e8:
+        return "It isn't growing."
+    weeks = free / per_week
+    return (f"Growing {gb(per_week)} a week, so it would be full in "
+            + ("over 2 years." if weeks > 104 else f"about {weeks / 4.35:.0f} months." if weeks > 9 else f"about {weeks:.0f} weeks."))
+
+
+def panel_storage(sysd, ssd, d, imm, wk=None):
+    s, dk, im = (x if ok_dict(x) else {} for x in (sysd, d, imm))
+    used, total, dp = s.get("disk_used_bytes"), s.get("disk_total_bytes"), s.get("disk_percent")
+    if dp is None:
+        main = box("Main drive", '<p class="empty">Not readable.</p>')
+    else:
+        main = box(f"Main drive, {gb(total)}", f'<div class="fig">{gb(total - used)}<small>free</small></div>{meter(dp, level(dp, 80, 90))}',
+                   f"{gb(used)} used, {dp:.0f}%. Keep it under 85%. " + growth_text((wk or {}).get("growth_week"), total - used))
+    t2 = ssd.get("nvme_temp_c") if ok_dict(ssd) else None
+    docker_ = split([("Images", dk.get("disk_images"), "var(--c1)", gb(dk.get("disk_images"))), ("Volumes", dk.get("disk_volumes"), "var(--c2)", gb(dk.get("disk_volumes"))),
+                     ("Build cache", dk.get("disk_build_cache"), "var(--c3)", gb(dk.get("disk_build_cache")))]) if dk else '<p class="empty">Docker is not reachable.</p>'
+    return page("storage", main + half(
+        box("Docker", f'<div class="fig">{gb(dk.get("disk_total"))}</div>{docker_}',
+            f"About {gb(dk.get('disk_reclaimable'))} is unused. <code>docker builder prune</code> clears only the build cache. "
+            "Avoid <code>docker system prune</code>: it also deletes stopped containers, such as Minecraft worlds.") ,
+        box("Photos and hardware", val("Immich library", "Photos, videos and thumbnails", gb(im.get("usage_bytes")))
+            + val("Photo drive", f"{esc(im.get('disk_free') or '—')} free", f"{whole(im.get('disk_used_percent'))}%")
+            + val("SSD temperature", "Healthy under 60 °C", f"{whole(t2)} °C"))))
+
+
+def panel_updates(sysd, upd):
+    s, u = (x if ok_dict(x) else {} for x in (sysd, upd))
+    n, sec, esm, rr = u.get("updates"), u.get("security_updates"), u.get("esm_updates"), u.get("reboot_required")
+    body = (item("Packages waiting", "Not readable" if n is None else "Everything is up to date" if not n else f"{n} in total",
+                 tag("Unknown") if n is None else tag(f"{n} to do", "warn") if n else tag("Up to date", "ok"))
+            + item("For security", "Install these first", tag("—") if sec is None else tag(sec, "warn") if sec else tag("None", "ok"))
+            + item("Restart", esc(u.get("reboot_pkgs") or ""), tag("Needed", "warn") if rr == "yes" else tag("Not needed", "ok") if rr == "no" else tag("Unknown"))
+            + val("Last restart", ago(s.get("last_reboot")) or "", when(s.get("last_reboot"))))
+    if esm:
+        body += item("Ubuntu Pro", "Extra security fixes, optional", tag(esm))
+    return page("updates", half(box("System", body), box("How to install", "<p>Run this on the server:</p><p><code>sudo apt update &amp;&amp; sudo apt upgrade</code></p>",
+                                                        "If it wants to remove packages, stop and check first.")))
 
 
 # ------------------------------------------------------------------ Power and cost
@@ -385,478 +424,330 @@ def month_split(rows, today):
     return this, prev, pm_end
 
 
-def panel_power(e, rows, live, rate, base_watts=9):
-    e = e if ok_dict(e) else {}
+def panel_power(e, rows, live, rate, base_watts=9, bat=None, wk=None):
+    e, b = (x if ok_dict(x) else {} for x in (e, bat))
     rows = rows or []
     today = date.today()
     this_m, prev_m, pm_end = month_split(rows, today)
     ydays = [r for r in rows if r["date"] < today.isoformat()]
     hours = (live or {}).get("hours") or 0
-    tk = e.get("today_kwh")
+    tk, yk = e.get("today_kwh"), e.get("yesterday_kwh")
     pace = tk / hours * 24 if tk is not None and hours > 1 else None
-    yk = e.get("yesterday_kwh")
-    cards = []
-    sub = f"₹{e['today_cost_inr']:.2f} so far" if e.get("today_cost_inr") is not None else "No live reading yet"
-    live_note = (f"Last reading {ago(live.get('updated_at'))}." if live and live.get("updated_at")
-                 else "Apply the energy-tracker patch (see the README) to see today's live numbers.")
-    cards.append(card("Today so far", "flash", big(f"{tk:.2f}" if tk is not None else "—", "kWh", None, sub)
-                      + (trend(pace, yk, "yesterday") if pace and yk else "")
-                      + (f'<div class="sub" style="margin-top:6px;font-size:12.5px">On pace for about {pace:.2f} kWh today</div>' if pace else "")
-                      + spark([r["total_kwh"] for r in ydays[-14:]] + ([pace] if pace else [])),
-                      "none", f"Electricity the server used today, estimated at ₹{rate:g}/kWh. {live_note}"))
-    cards.append(card("Yesterday", "calendar-arrow-left", big(f"{yk:.2f}" if yk is not None else "—", "kWh" if yk is not None else "", None,
-                                                              f"₹{e['yesterday_cost_inr']:.2f}" if e.get("yesterday_cost_inr") is not None else COLLECTING)
-                      + (trend(yk, ydays[-2]["total_kwh"] if len(ydays) >= 2 else None, "the day before") if yk is not None else ""),
-                      "none", "A full day of use, from the energy tracker's daily report."))
     proj, pk = e.get("projected_bill_inr"), e.get("projected_kwh")
     prev_kwh = sum(r["total_kwh"] or 0 for r in prev_m) or None
     prev_full = len(prev_m) >= calendar.monthrange(pm_end.year, pm_end.month)[1] - 2  # compare with a whole month only
-    dim = calendar.monthrange(today.year, today.month)[1]
-    mk = e.get("month_kwh")
-    cards.append(card("Expected bill this month", "cash", big(f"₹{proj:.0f}" if proj is not None else "—", "", None,
-                                                              f"about {pk:.1f} kWh in {today:%B}" if pk else COLLECTING)
-                      + (trend(pk, prev_kwh, pm_end.strftime("%B")) if pk and prev_full else "")
-                      + (bar((mk or 0) / pk * 100, "ok", f"₹{e.get('month_cost_inr') or 0:.0f} used so far", f"day {today.day} of {dim}") if pk else ""),
-                      "none", f"Guess for the full month, based on use so far at ₹{rate:g}/kWh."))
     avg_kwh = (sum(r["total_kwh"] or 0 for r in this_m) / len(this_m)) if this_m else (yk or None)
     watts = avg_kwh * 1000 / 24 if avg_kwh else None
-    from_today = not watts and tk and hours > 0.5
-    if from_today:  # no full day yet: use today's rate so far
+    if not watts and tk and hours > 0.5:  # no full day yet: use today's rate so far
         watts, avg_kwh = tk * 1000 / hours, tk / hours * 24
-    cards.append(card("Average power draw", "lightbulb-on-outline",
-                      big(f"{watts:.0f}" if watts else "—", "watts", None,
-                          f"{watts / 9:.1f}× a 9 W LED bulb, all day" if watts else "")
-                      + (f'<div class="sub" style="margin-top:6px;font-size:12.5px">≈ ₹{avg_kwh * rate * 30:.0f} per month · ₹{avg_kwh * rate * 365:.0f} per year</div>' if avg_kwh else ""),
-                      "none", ("Based on today so far; becomes a daily average after the first full day. " if from_today
-                               else "Average over this month's full days. " if watts else COLLECTING + ". ")
-                      + f"Includes a fixed {base_watts} W for the rest of the laptop."))
-    last7 = ydays[-7:]
-    cards.append(card("Last 7 days", "chart-bar",
-                      bar_chart([_day_label(r["date"]) for r in last7], [("kWh", "#f59e0b", [r["total_kwh"] for r in last7])],
-                                lambda v: f"{v:.2f}", value_labels=[f"₹{(r['cost_inr'] or 0):.2f}" for r in last7]),
-                      "none", "Electricity used per day (kWh). The label on each bar is the cost that day.", span=2))
-    last30 = ydays[-30:]
+    money = lambda v: "" if v is None else f"₹{v:.2f}"
+    top = figs(("Today so far", f"{tk:.2f}" if tk is not None else "—", "kWh", money(e.get("today_cost_inr")) or NO_LIVE),
+               ("Yesterday", f"{yk:.2f}" if yk is not None else "—", "kWh", money(e.get("yesterday_cost_inr"))),
+               ("Expected this month", f"₹{proj:.0f}" if proj is not None else "—", "", f"About {pk:.1f} kWh" if pk else ""),
+               ("Average draw", whole(watts), "W", f"{watts / 9:.1f} times a 9 W bulb" if watts else ""))
+    cmp_ = [x for x in (f"Today: {first_low(trend(pace, yk, 'yesterday'))}." if pace and yk else "",
+                        f"This month: {first_low(trend(pk, prev_kwh, pm_end.strftime('%B')))}." if pk and prev_full and prev_kwh else "") if x]
+    last7, last30 = ydays[-7:], ydays[-30:]
     a30 = sum(r["total_kwh"] or 0 for r in last30) / len(last30) if last30 else None
-    cards.append(card("Last 30 days", "chart-bar",
-                      bar_chart([datetime.fromisoformat(r["date"]).strftime("%d %b") for r in last30],
-                                [("kWh", "#f59e0b", [r["total_kwh"] for r in last30])], lambda v: f"{v:.2f}", avg=a30),
-                      "none", (f"Daily use over the last month. Total ₹{sum(r['cost_inr'] or 0 for r in last30):.0f} for these "
-                               f"{len(last30)} day{'s' if len(last30) != 1 else ''}." if last30 else
-                               "The chart fills in one bar per day as the tracker records them."), span=2))
-    return page("power", f'<div class="grid">{"".join(cards)}</div>')
+    kwh = lambda v: f"{v:.2f}"
+    ch7 = box("Last 7 days, kWh", bar_chart([_day_label(r["date"]) for r in last7], [("kWh", "var(--c1)", [r["total_kwh"] for r in last7])], kwh,
+                                            value_labels=[f"₹{(r['cost_inr'] or 0):.2f}" for r in last7], what="Electricity per day"), " ".join(cmp_))
+    ch30 = box("Last 30 days, kWh", bar_chart([datetime.fromisoformat(r["date"]).strftime("%d %b") for r in last30],
+                                              [("kWh", "var(--c1)", [r["total_kwh"] for r in last30])], kwh, avg=a30, what="Electricity per day"),
+               (f"₹{sum(r['cost_inr'] or 0 for r in last30):.0f} over {len(last30)} day{'s' if len(last30) != 1 else ''}. The line is the average, {a30:.2f} kWh."
+                if last30 else "One bar appears per day."))
+    ch, hl = b.get("charge_percent"), b.get("health_percent")
+    battery = (item("Charge", battery_text(b), f'<b class="num">{whole(ch)}%</b>')
+               + val("Health", "Compared with new", f"{whole(hl)}%") + val("Charge cycles", "", b.get("cycle_count") if b.get("cycle_count") is not None else "—")
+               + val("Power cuts, 30 days", "Times it ran on battery", (wk or {}).get("power_cuts", "—")))
+    cost = (val("Price", "From your settings", f"₹{rate:g} per kWh") + val("Spent this month", f"Day {today.day} of {calendar.monthrange(today.year, today.month)[1]}",
+                                                                           money(e.get("month_cost_inr")) or "—")
+            + val("In a year", "At this rate", f"₹{avg_kwh * rate * 365:.0f}" if avg_kwh else "—"))
+    seen = ago(live.get("updated_at")) if live and live.get("updated_at") else None
+    return page("power", top + ch7 + ch30 + half(box("Cost", cost, f"Includes a fixed {base_watts} W for the rest of the laptop. "
+                                                    + (f"Last reading {seen}." if seen else "Set up the energy tracker (see the README) for live numbers.")),
+                                                 box("Battery", battery, "Keeps the server on during power cuts. Below 60% health, that time gets short.")))
 
 
-# ------------------------------------------------------------------ Internet usage
+# ------------------------------------------------------------------ Network
 def day_total(r):
     return (r["rx_bytes"] or 0) + (r["tx_bytes"] or 0)
 
 
-def panel_traffic(t, rows, live):
-    t = t if ok_dict(t) else {}
+def panel_network(t, rows, live, perf, wk=None):
+    t, p = (x if ok_dict(x) else {} for x in (t, perf))
     rows = rows or []
     today = date.today()
     ydays = [r for r in rows if r["date"] < today.isoformat()]
     this_m, prev_m, pm_end = month_split(rows, today)
     hours = (live or {}).get("hours") or 0
-    tot = t.get("today_total")
+    tot, ytot, m_tot = t.get("today_total"), t.get("yesterday_total"), t.get("month_total")
     pace = tot / hours * 24 if tot and hours > 1 else None
-    ytot = t.get("yesterday_total")
-    D, U = "#38bdf8", "#818cf8"
-
-    def split_bar(rx, tx):
-        if rx is None:
-            return ""
-        s_ = (rx or 0) + (tx or 0) or 1
-        return (f'<div class="barwrap"><div class="barlbl"><span><span class="dot" style="--c:{D}"></span>↓ {gb(rx)} downloaded</span>'
-                f'<span><span class="dot" style="--c:{U}"></span>↑ {gb(tx)} uploaded</span></div>'
-                f'<div class="bar" style="display:flex"><i style="width:{rx / s_ * 100:.1f}%;background:{D};border-radius:0"></i>'
-                f'<i style="width:{tx / s_ * 100:.1f}%;background:{U};border-radius:0"></i></div></div>')
-
-    cards = [
-        card("Today so far", "earth",
-             big(gb(tot) if tot is not None else "—", "", None, None if tot is not None else NO_LIVE)
-             + split_bar(t.get("today_rx"), t.get("today_tx"))
-             + (trend(pace, ytot, "yesterday", neutral=True) if pace and ytot else "")
-             + spark([day_total(r) for r in ydays[-14:]] + ([pace] if pace else [])),
-             "none", "Data to and from the internet today."),
-        card("Yesterday", "calendar-arrow-left",
-             big(gb(ytot) if ytot is not None else "—", "", None, None if ytot is not None else COLLECTING)
-             + split_bar(t.get("yesterday_rx"), t.get("yesterday_tx")),
-             "none", "A full day, from the energy tracker's daily report."),
-    ]
-    m_tot = t.get("month_total")
     dim = calendar.monthrange(today.year, today.month)[1]
-    full_m = len(this_m)
-    mpace = (sum(day_total(r) for r in this_m) / full_m * dim) if full_m else None
+    mpace = (sum(day_total(r) for r in this_m) / len(this_m) * dim) if this_m else None
     prev_dim = calendar.monthrange(pm_end.year, pm_end.month)[1]
     prev_tot = sum(day_total(r) for r in prev_m) if len(prev_m) >= prev_dim - 2 else None  # only a (nearly) complete month
-    cards.append(card(f"This month ({today:%B})", "calendar-month",
-                      big(gb(m_tot) if m_tot else "—", "so far" if m_tot else "", None,
-                          f"on pace for about {gb(mpace)} for the month" if mpace else COLLECTING)
-                      + (split_bar(t.get("month_rx"), t.get("month_tx")) if m_tot else "")
-                      + (trend(mpace, prev_tot, pm_end.strftime("%B"), neutral=True) if mpace and prev_tot else ""),
-                      "none", "Running total since the 1st (or since tracking started)."))
-    cards.append(card("What counts?", "information-outline",
-                      '<div class="rows">'
-                      + row("Counted", "Discord bots, Minecraft players via playit, updates, Docker pulls, GitHub deploys", "ok")
-                      + row("Not counted", "Immich uploads at home, dashboard, MC Panel and SSH from home", None)
-                      + "</div>",
-                      "none", "Only traffic that leaves your home network, the part your ISP counts. "
-                      "Docker-internal and Tailscale traffic is left out too."))
+    D, U = "var(--c1)", "var(--c2)"
+    ud = lambda k: f"{gb(t.get(k + '_rx'))} down, {gb(t.get(k + '_tx'))} up" if t.get(k + "_rx") is not None else ""
+    top = figs(("Download now", *rate_txt(p.get("rx_rate"))), ("Upload now", *rate_txt(p.get("tx_rate"))),
+               ("Internet today", gb(tot), "", ud("today") or NO_LIVE), ("This month", gb(m_tot), "", f"On pace for {gb(mpace)}" if mpace else ""))
     legend = [("Downloaded", D), ("Uploaded", U)]
-    last7 = ydays[-7:]
-    cards.append(card("Last 7 days", "chart-bar",
-                      bar_chart([_day_label(r["date"]) for r in last7],
-                                [("Downloaded", D, [(r["rx_bytes"] or 0) / 1e9 for r in last7]),
-                                 ("Uploaded", U, [(r["tx_bytes"] or 0) / 1e9 for r in last7])],
-                                lambda v: f"{v:.1f} GB" if v < 10 else f"{v:.0f} GB",
-                                value_labels=[gb(day_total(r)) for r in last7], legend=legend),
-                      "none", "Internet data per day, split into downloaded and uploaded.", span=2))
-    last30 = ydays[-30:]
-    tots = [day_total(r) / 1e9 for r in last30]
-    cards.append(card("Last 30 days", "chart-bar",
-                      bar_chart([datetime.fromisoformat(r["date"]).strftime("%d %b") for r in last30],
-                                [("Downloaded", D, [(r["rx_bytes"] or 0) / 1e9 for r in last30]),
-                                 ("Uploaded", U, [(r["tx_bytes"] or 0) / 1e9 for r in last30])],
-                                lambda v: f"{v:.0f} GB" if v >= 1 else f"{v:.1f} GB",
-                                avg=sum(tots) / len(tots) if len(tots) >= 3 else None, legend=legend),
-                      "none", (f"{gb(sum(tots) * 1e9)} over {len(tots)} day{'s' if len(tots) != 1 else ''}, "
-                               f"about {gb(sum(tots) / len(tots) * 1e9)} a day." if tots else
-                               "The chart fills in one bar per day as the tracker records them."),
-                      span=2))
-    return page("traffic", f'<div class="grid">{"".join(cards)}</div>')
+    last7, last30 = ydays[-7:], ydays[-30:]
+    g = lambda v: f"{v:.1f} GB" if v < 10 else f"{v:.0f} GB"
+    ser = lambda rs: [("Downloaded", D, [(r["rx_bytes"] or 0) / 1e9 for r in rs]), ("Uploaded", U, [(r["tx_bytes"] or 0) / 1e9 for r in rs])]
+    tots = [day_total(r) for r in last30]
+    used = (val("Today", ud("today"), gb(tot)) + val("Yesterday", ud("yesterday"), gb(ytot)) + val(f"{today:%B}", ud("month"), gb(m_tot)))
+    wk = wk or {}
+    if wk.get("outages") is None:
+        conn = '<p class="empty">No check yet, or it is switched off.</p>'
+    else:
+        out_, long_ = wk["outages"], wk["longest"]
+        conn = (val("Delay", "Time to reach the internet", "No answer" if wk["delay"] is None else f"{wk['delay']:.0f} ms")
+                + item("Outages, 7 days", f"Longest about {long_} min" if out_ else "", tag(out_, "warn") if out_ else tag("None", "ok")))
+    notes = [x for x in (f"Today: {first_low(trend(pace, ytot, 'yesterday'))}." if pace and ytot else "",
+                         f"This month: {first_low(trend(mpace, prev_tot, pm_end.strftime('%B')))}." if mpace and prev_tot else "") if x]
+    return page("network", top
+                + box("Internet per day, last 7 days", bar_chart([_day_label(r["date"]) for r in last7], ser(last7), g, value_labels=[gb(day_total(r)) for r in last7],
+                                                                 legend=legend, what="Internet data per day"))
+                + box("Internet per day, last 30 days", bar_chart([datetime.fromisoformat(r["date"]).strftime("%d %b") for r in last30], ser(last30), g,
+                                                                  legend=legend, what="Internet data per day"),
+                      f"{gb(sum(tots))} over {len(tots)} day{'s' if len(tots) != 1 else ''}, about {gb(sum(tots) / len(tots))} a day." if tots else "One bar appears per day.")
+                + half(box("Data used", used, " ".join(notes)), box("Connection", conn, "Checked every 5 minutes, so shorter drops can be missed."))
+                + half(
+                       box("What counts", item("Counted", "Bots, Minecraft through playit, updates, Docker downloads, deploys")
+                           + item("Not counted", "Anything inside your home, Docker-internal and Tailscale traffic"),
+                           "Only traffic your internet provider counts. The live speed above is all traffic, including at home.")))
 
 
 # ------------------------------------------------------------------ Immich
 def panel_immich(i):
     i = i if isinstance(i, dict) else {}
     qa, qw = i.get("queue_active"), i.get("queue_waiting")
-    lv_q = None if qa is None else ("ok" if qa + qw == 0 else "warn")
     du = i.get("disk_used_percent")
-    lv_d = level(du, 80, 90)
-    err = i.get("error")
-    cards = [
-        card("Photos", "image-multiple", big(num(i.get("photos")), "photos", None, f"{num(i.get('videos'))} videos"),
-             "none", "Everything backed up from your phones to Immich."),
-        card("Library size", "folder-image", big(gb(i.get("usage_bytes")), "", None),
-             "none", "Space your photos and videos take, including thumbnails."),
-        card("Background work", "progress-clock",
-             big("Idle" if lv_q == "ok" else (f"{qw}" if qa is not None else "—"), "" if lv_q == "ok" else "jobs waiting", lv_q,
-                 "Nothing to process" if lv_q == "ok" else (f"{qa} running now" if qa is not None else "")),
-             lv_q, "After uploads Immich makes thumbnails and reads photo details. A queue for a while after uploading is normal."),
-        card("Photo disk", "harddisk", big(f"{du:.0f}" if du is not None else "—", "% used", lv_d, f"{i.get('disk_free') or '—'} free")
-             + bar(du, lv_d, "", ""), lv_d if du is not None else None,
-             "Space left on the drive Immich stores photos on."),
-    ]
-    if err:
-        cards.append(card("Connection", "alert-circle-outline", f'<div class="sub">{esc(err)}</div>', "warn",
-                          "Add IMMICH_API_KEY to the repo secrets so the dashboard can read Immich.", span=4))
-    return page("immich", f'<div class="grid">{"".join(cards)}</div>')
+    top = figs(("Photos", num(i.get("photos"))), ("Videos", num(i.get("videos"))), ("Library", gb(i.get("usage_bytes"))),
+               ("Photo drive", whole(du), "%", f"{esc(i.get('disk_free') or '—')} free", level(du, 80, 90)))
+    if qa is None:
+        work = '<p class="empty">Not connected.</p>'
+    else:
+        work = item("Background work", "Nothing to process" if qa + qw == 0 else f"{qa} running, {qw} waiting", tag("Idle", "ok") if qa + qw == 0 else tag("Working"))
+    out = top + box("Right now", work, "After uploads Immich makes thumbnails and reads photo details. A queue for a while is normal.")
+    if i.get("error"):
+        out = box("Immich isn't connected", f"<p>{esc(i['error'])}</p>", "Set IMMICH_URL and IMMICH_API_KEY. The README shows how.") + out
+    return page("immich", out)
 
 
 # ------------------------------------------------------------------ Bots and automation
-def container_card(c, title, ic, what):
-    if not c:
-        return card(title, ic, big("Not found", "", "bad"), "bad", what)
+def container_state(c):
+    """-> (text, level) for one container, the same words everywhere."""
+    if c.get("oneoff"):
+        return "One-off run, finished", None
     if c.get("ignored"):
-        word = "Running" if c["state"] == "running" else c["state"].capitalize()
-        return card(title, ic, big(word, "", None, f'{esc(c.get("status") or "")} {ignored_tag(c)}'), None, what)
-    if c["state"] != "running" and c.get("manual_stop"):
-        return card(title, ic, big("Stopped", "", None, "stopped by you · " + esc(c.get("status") or "")), None, what)
-    if c["state"] != "running":
-        return card(title, ic, big("Stopped", "", "bad", esc(c.get("status") or "")), "bad", what)
-    lv = "warn" if c.get("restarts") else "ok"
-    return card(title, ic, big("Running", "", "ok", f"up {esc(c.get('uptime') or '?')}")
-                + '<div class="rows">' + row("Memory", gb(c.get("mem_bytes")))
-                + row("Restarts", "none" if not c.get("restarts") else f"{c['restarts']}× (it crashed and came back)", lv) + "</div>",
-                lv, what)
+        return (c["state"] or "?").capitalize() + (", muted" if c["ignored"] == "mute" else ", ignored"), None
+    if c["state"] == "running":
+        return "Running", "ok"
+    if c.get("world"):
+        return "Stopped, managed by MC Panel", None
+    if c.get("manual_stop"):
+        return "Stopped by you", None
+    if c.get("off_ok"):
+        return "Stopped on purpose", None
+    return c["state"].capitalize() if c["state"] == "restarting" else "Stopped", "bad"
+
+
+def container_item(c, href=True):
+    st, lv = container_state(c)
+    r = c.get("restarts") or 0
+    sub = [f"Up {esc(c.get('uptime') or '?')}" if c["state"] == "running" else esc(c.get("status") or "")]
+    if c["state"] == "running":
+        sub += [gb(c.get("mem_bytes")), f"{r} restart{'s' if r != 1 else ''}" if r else "no restarts"]
+    return item(esc(c["name"]), ", ".join(x for x in sub if x), tag(st, lv), f"#logs-{c['name']}" if href else "")
 
 
 def panel_bots(d, tr, g):
-    cs = {c["name"]: c for c in (d.get("containers") or [])} if ok_dict(d) else {}
-    cards = [
-        container_card(cs.get("pvt-discord-bot"), "pvt-discord-bot", "robot-happy-outline", "Your private Discord bot, running in Docker."),
-        container_card(cs.get("mc-discord-bot"), "mc-discord-bot", "minecraft", "Discord bot for the Minecraft server, running in Docker."),
-    ]
+    cs = (d.get("containers") or []) if ok_dict(d) else []
+    bots = "".join(container_item(c) for c in cs if "bot" in re.split(r"[-_]", c["name"].lower()))
     st = tr.get("status") if ok_dict(tr) else None
-    lv = {"running": "ok", "stale": "warn", "stopped": "bad"}.get(st)
-    cards.append(card("Energy tracker", "lightning-bolt-circle",
-                      big({"running": "Running", "stale": "Stuck", "stopped": "Stopped"}.get(st, "—"), "", lv,
-                          f"last reading {ago(tr.get('last_update')) or 'unknown'}" if ok_dict(tr) else ""),
-                      lv, "Measures power and traffic every 30 s and posts a daily report to Discord. Feeds the Power and Traffic tabs."))
-    g = g if isinstance(g, dict) else {}
-    rs = g.get("runner_status")
-    lv = {"idle": "ok", "busy": "ok", "offline": "bad"}.get(rs)
-    res = g.get("last_run_status")
-    lv_d = "ok" if res == "success" else "bad" if res in ("failure", "cancelled", "timed_out") else ("warn" if res else None)
-    cards.append(card("Auto-deploy", "rocket-launch-outline",
-                      big({"idle": "Ready", "busy": "Deploying", "offline": "Offline"}.get(rs, "—"), "", lv, f"runner {esc(g.get('runner') or '')}")
-                      + '<div class="rows">'
-                      + row("Last deploy", f"{esc(g.get('last_run_repo') or '—')}", None)
-                      + row("Result", esc(res or "—"), lv_d)
-                      + row("When", ago(g.get("last_run_at")) or "—") + "</div>",
-                      lv_d if lv == "ok" else lv,
-                      "Pushing to main on GitHub makes this laptop rebuild that app automatically." +
-                      (f' <span style="color:{WARNC}">{esc(g["error"])}</span>' if g.get("error") else "")))
-    worlds = [c for c in (d.get("containers") or []) if c.get("world")] if ok_dict(d) else []
-    up = sum(1 for w in worlds if w["state"] == "running")
-    rows_ = "".join(row(esc(w["name"]), (f"Running · up {esc(w.get('uptime') or '?')} · {gb(w.get('mem_bytes'))} RAM"
-                                         if w["state"] == "running" else "Stopped (managed by MC Panel)"),
-                        "ok" if w["state"] == "running" else None) for w in worlds)
-    cards.append(card("Minecraft worlds", "minecraft",
-                      big(f"{up} of {len(worlds)}", "running", None, "worlds created in MC Panel") + f'<div class="rows">{rows_}</div>'
-                      if worlds else big("None", "", None, "no MC Panel worlds found"),
-                      "none", "Each world is its own container, started and stopped from MC Panel. "
-                      "A stopped world is normal and never raises an alert.", span=4))
-    return page("bots", f'<div class="grid">{"".join(cards)}</div>')
-
-
-# ------------------------------------------------------------------ Docker
-def panel_docker(d):
-    if not ok_dict(d):
-        return page("docker", card("Docker", "docker", big("Unavailable", "", "bad"), "bad",
-                                   esc(str((d or {}).get("error", ""))), span=4))
-    cs = d["containers"]
-    unexpected = d.get("down") or []
-    lv = "bad" if unexpected else "ok"
-    total_mem = sum(c.get("mem_bytes") or 0 for c in cs)
-    mx = max([c.get("mem_bytes") or 0 for c in cs] + [1])
-    trs = []
-    for c in cs:
-        if c.get("oneoff"):
-            clv, st = None, "One-off run, finished"
-        elif c.get("ignored"):
-            clv, st = None, (c["state"] or "?").capitalize() + " " + ignored_tag(c)
-        elif c["state"] == "running":
-            clv = "warn" if c.get("restarts") else "ok"
-            st = "Running" + (" (world)" if c.get("world") else "")
-        elif c.get("world"):
-            clv, st = None, "Stopped (world, managed by MC Panel)"
-        elif c.get("manual_stop"):
-            clv, st = None, "Stopped by you"
-        elif c.get("off_ok"):
-            clv, st = None, "Stopped (on purpose)"
-        else:
-            clv, st = "bad", "Stopped"
-        mem = c.get("mem_bytes")
-        trs.append(f'<tr><td><span class="dot" style="--c:{LEVEL_COLOUR[clv]}"></span>{esc(c["name"])}</td>'
-                   f'<td>{st}</td><td>{esc(c.get("uptime") or "—")}</td>'
-                   f'<td class="r">{gb(mem) if mem else "—"}<span class="mini"><i style="width:{(mem or 0) / mx * 100:.0f}%"></i></span></td>'
-                   f'<td class="r">{c.get("restarts") or 0}</td></tr>')
-    table = ('<table><thead><tr><th>App</th><th>State</th><th>Up for</th><th class="r">Memory</th><th class="r">Restarts</th></tr></thead>'
-             f'<tbody>{"".join(trs)}</tbody></table>')
-    parts = [("Images", d.get("disk_images"), "#60a5fa"), ("Volumes (data)", d.get("disk_volumes"), "#a78bfa"),
-             ("Build cache", d.get("disk_build_cache"), "#94a3b8")]
-    tot = sum(p[1] or 0 for p in parts) or 1
-    seg = "".join(f'<i style="width:{(v or 0) / tot * 100:.1f}%;background:{c};border-radius:0"></i>' for _, v, c in parts)
-    leg = "".join(f'<div class="row"><span class="k"><span class="dot" style="--c:{c}"></span>{n}</span><span class="v">{gb(v)}</span></div>' for n, v, c in parts)
-    cards = [
-        card("Apps running", "docker", big(f"{d['running']} of {d['expected']}", "running", lv,
-                                           ("Down: " + ", ".join(esc(n) for n in unexpected)) if unexpected else "Everything that should run is running")
-             + bar(d["running"] / max(d["expected"], 1) * 100, lv), lv,
-             "Each app runs in its own Docker container. Stopped Minecraft worlds and apps switched off on purpose are not counted."),
-        card("Memory used by apps", "memory", big(gb(total_mem), "", None, "all containers together"),
-             "none", "The server has about 7.6 GB. Immich is usually the biggest user."),
-        card("Docker disk use", "harddisk", big(gb(d.get("disk_total")), "", None)
-             + f'<div class="bar" style="display:flex;margin-top:10px">{seg}</div><div class="rows" style="margin-top:8px">{leg}</div>',
-             "none", f"<b>{gb(d.get('disk_reclaimable'))}</b> could be freed with <code>docker system prune</code> (unused images and cache).", span=2),
-        card("All containers", "format-list-bulleted", table, "none",
-             "Green = running fine · amber = restarted at least once · grey = stopped on purpose (incl. MC Panel worlds) · red = stopped unexpectedly.", span=4),
-    ]
-    return page("docker", f'<div class="grid">{"".join(cards)}</div>')
-
-
-# ------------------------------------------------------------------ Security
-def panel_security(s):
-    s = s if ok_dict(s) else {}
-    f = s.get("failed_ssh_24h")
-    lv = None if f is None else ("ok" if f == 0 else level(f, 1, 20))
-    ufw = s.get("ufw")
-    lv_f = {"enabled": "ok", "disabled": "warn"}.get(ufw)
-    pl = s.get("playit")
-    lv_p = {"running": "ok", "stopped": "bad"}.get(pl)
-    cards = [
-        card("Failed SSH logins", "shield-key", big(f if f is not None else "—", "in the last 24 h", lv,
-                                                   "No one tried a wrong password" if f == 0 else ("someone typed a wrong password or user name" if f else "auth.log not readable")),
-             lv, "Each one is a login to the server that failed. A few could be you mistyping; many in a short time means someone is guessing passwords.",
-             span=2),
-        card("Firewall", "wall-fire", big({"enabled": "On", "disabled": "Off"}.get(ufw, "—"), "", lv_f, "ufw"),
-             lv_f, "Blocks connections to ports you have not opened. " + (
-                 "Off is low risk on a home network behind your router, and ports published by Docker skip ufw anyway. "
-                 "To turn it on: <code>sudo ufw allow OpenSSH</code> then <code>sudo ufw enable</code>."
-                 if ufw == "disabled" else "Note: ports published by Docker skip ufw rules.")),
-        card("playit tunnel", "tunnel", big({"running": "Running", "stopped": "Not running"}.get(pl, "—"), "", lv_p, "playitd"),
-             lv_p, "Lets friends outside your home join the Minecraft server. If it is down, they cannot connect."),
-    ]
-    return page("security", f'<div class="grid">{"".join(cards)}</div>')
-
-
-# ------------------------------------------------------------------ Home overview
-EMOJI_LEVEL = {"🔴": "bad", "🟡": "warn", "🟢": "ok", "⚪": None}
-
-
-def tile(section, title, ic, value, unit="", lv=None, gauge=None, meaning="", extra="", sparkline=""):
-    colour = f' style="color:{LEVEL_COLOUR[lv]}"' if lv else ""
-    u = f"<small>{esc(unit)}</small>" if unit else ""
-    g = ""
-    if gauge is not None:
-        g = (f'<div class="bar"><i style="width:{max(0, min(100, gauge)):.1f}%;'
-             f'background:{LEVEL_COLOUR[lv] if lv else "var(--accent)"}"></i></div>')
-    return (f'<a class="tile" style="--accent:{ACCENT[section]}" href="#{section}">'
-            f'<div class="th">{icon(ic, size=20)}<span>{esc(title)}</span>'
-            f'{pill(lv) if lv else ""}</div>'
-            f'<div class="tv"{colour}>{esc(str(value))}{u}</div>{extra}{g}{sparkline}'
-            f'<div class="tm">{meaning}</div></a>')
-
-
-
-def panel_home(sysd, bat, hist, e, rows, live, t, d, imm, g, attention, ld=None, recent=None):
-    s = sysd if ok_dict(sysd) else {}
-    today = date.today().isoformat()
-    ydays = [r for r in (rows or []) if r["date"] < today]
-
-    # ---- banner
-    quiet = [a for a in attention if a[0] == "⚪"]  # ignored / muted: shown grey, not counted
-    attention = [a for a in attention if a[0] != "⚪"]
-    quiet_html = ("" if not quiet else '<div class="issues quiet">' + "".join(
-        f'<a class="issue" href="#{tab}" style="--c:{MUTED}">{esc(what)}: {esc(detail)}</a>' for lv, what, detail, tab in quiet)
-        + "</div>")
-    if not attention:
-        c, title, sub, ic = OKC, "All good", "Nothing needs your attention right now.", "check-bold"
-        issues = quiet_html
-    else:
-        worst = "bad" if any(a[0] == "🔴" for a in attention) else "warn"
-        c = LEVEL_COLOUR[worst]
-        n = len(attention)
-        title = f"{n} thing{'s' if n != 1 else ''} need{'s' if n == 1 else ''} attention"
-        sub, ic = "Click one to open its tab.", "alert" if worst == "bad" else "alert-outline"
-        issues = '<div class="issues">' + "".join(
-            f'<a class="issue" href="#{tab}" style="--c:{LEVEL_COLOUR[EMOJI_LEVEL.get(lv, "warn")]}">'
-            f'{esc(what)}: {esc(detail)}</a>' for lv, what, detail, tab in attention) + "</div>" + quiet_html
-    banner = (f'<div class="banner" style="--c:{c}"><div class="bi">{icon(ic, c, 26)}</div>'
-              f'<div><h2>{title}</h2><p>{sub}</p>{issues}</div></div>')
-
-    # ---- vitals
-    temps = [h[3] for h in hist]
-    loads = [h[1] for h in hist]
-    rams = [h[2] for h in hist]
-    tc, cpu, rp, dp = s.get("cpu_temp_c"), s.get("cpu_percent"), s.get("ram_percent"), s.get("disk_percent")
-    b = bat if ok_dict(bat) else {}
-    ch, hl, st = b.get("charge_percent"), b.get("health_percent"), (b.get("status") or "").lower()
-    lv_b = "bad" if st == "discharging" else level(hl, 60, 40, False)
-    vit = [
-        tile("health", "CPU temperature", "thermometer", f"{tc:.0f}" if tc is not None else "—", "°C", level(tc, 75, 90),
-             ((tc or 30) - 30) / 70 * 100, "Fine up to about 80 °C", sparkline=spark(temps, LEVEL_COLOUR[level(tc, 75, 90)] if tc else MUTED)),
-        tile("health", "CPU load", "chip", f"{cpu:.0f}" if cpu is not None else "—", "%", level(cpu, 70, 90), cpu,
-             "How busy the processor is", sparkline=spark(loads)),
-        tile("health", "Memory", "memory", f"{rp:.0f}" if rp is not None else "—", "% used", level(rp, 80, 92), rp,
-             f"{gb(s.get('ram_used_bytes'))} of {gb(s.get('ram_total_bytes'))}", sparkline=spark(rams)),
-        tile("health", "Disk", "harddisk", f"{dp:.0f}" if dp is not None else "—", "% used", level(dp, 80, 90), dp,
-             f"{gb((s.get('disk_total_bytes') or 0) - (s.get('disk_used_bytes') or 0))} free"),
-        tile("health", "Battery", "battery-heart-variant", f"{ch:.0f}" if ch is not None else "—", "% charged", lv_b, ch,
-             ("On battery! Check power" if st == "discharging" else
-              f"Health {hl:.0f}% of new" if hl is not None else "Backup during power cuts")),
-        tile("health", "Uptime", "timer-outline", duration(s.get("uptime_seconds")).split(",")[0], "", "ok" if s.get("uptime_seconds") else None,
-             None, f"Since {when(s.get('last_reboot'))}"),
-    ]
-
-    # ---- services row
-    e = e if ok_dict(e) else {}
-    tk, yk = e.get("today_kwh"), e.get("yesterday_kwh")
-    hours = (live or {}).get("hours") or 0
-    pace = tk / hours * 24 if tk is not None and hours > 1 else None
-    tt = t if ok_dict(t) else {}
-    tot = tt.get("today_total")
-    tpace = tot / hours * 24 if tot and hours > 1 else None
-    power = tile("power", "Power today", "flash", f"{tk:.2f}" if tk is not None else "—", "kWh", None, None,
-                 (f"₹{e.get('today_cost_inr') or 0:.2f} so far" + (f" · bill ≈ ₹{e['projected_bill_inr']:.0f}/month"
-                                                                   if e.get("projected_bill_inr") else " · bill estimate from tomorrow")
-                  if tk is not None else "No live reading: apply the energy-tracker patch"),
-                 extra=trend(pace, yk, "yesterday") if pace and yk else "",
-                 sparkline=spark([r["total_kwh"] for r in ydays[-14:]] + ([pace] if pace else [])))
-    traffic = tile("traffic", "Internet today", "earth", gb(tot) if tot is not None else "—", "", None, None,
-                   f"↓ {gb(tt.get('today_rx'))} down · ↑ {gb(tt.get('today_tx'))} up"
-                   if tot is not None else NO_LIVE,
-                   extra=trend(tpace, tt.get("yesterday_total"), "yesterday", neutral=True) if tpace and tt.get("yesterday_total") else "",
-                   sparkline=spark([day_total(r) for r in ydays[-14:]]))
-    if ok_dict(d):
-        down, expected = d.get("down") or [], d.get("expected") or d["total"]
-        lv_c = "bad" if down else "ok"
-        cont = tile("docker", "Apps running", "docker", f"{d['running']}/{expected}", "", lv_c, d["running"] / max(expected, 1) * 100,
-                    ("Down: " + ", ".join(down)) if down else "Every app is up")
-    else:
-        cont = tile("docker", "Apps running", "docker", "—", "", None, None, "Docker not reachable")
-    i = imm if isinstance(imm, dict) else {}
-    qa, qw = i.get("queue_active"), i.get("queue_waiting")
-    busy = qa is not None and (qa + qw) > 0
-    immich = tile("immich", "Immich", "image-multiple", num(i.get("photos")), "photos",
-                  None if qa is None else ("warn" if busy else "ok"), None,
-                  (f"Processing: {qw} waiting" if busy else "Idle, nothing to process") if qa is not None else (i.get("error") or "Not connected"),
-                  extra=f'<div class="tx">{num(i.get("videos"))} videos · {gb(i.get("usage_bytes"))}</div>')
     g = g if isinstance(g, dict) else {}
     rs, res = g.get("runner_status"), g.get("last_run_status")
-    lv_r = {"idle": "ok", "busy": "ok", "offline": "bad"}.get(rs)
-    mark = "✅" if res == "success" else "❌" if res in ("failure", "cancelled", "timed_out") else "⏳" if res else ""
-    runner = tile("bots", "GitHub runner", "rocket-launch-outline", {"idle": "Idle", "busy": "Busy", "offline": "Offline"}.get(rs, "—"), "",
-                  lv_r, None, f"Last deploy {ago(g.get('last_run_at')) or '—'}",
-                  extra=f'<div class="tx">{mark} {esc(g.get("last_run_repo") or "no deploys yet")}</div>')
+    failed = res in ("failure", "cancelled", "timed_out")
+    auto = (item("GitHub runner", esc(g.get("runner_note") or g.get("runner") or ""),
+                 tag({"idle": "Ready", "busy": "Deploying", "offline": "Offline"}.get(rs, "Not set"), {"idle": "ok", "busy": "ok", "offline": "bad"}.get(rs)))
+            + item("Last deploy", f"{esc(g.get('last_run_repo') or 'None yet')}, {ago(g.get('last_run_at')) or 'never'}",
+                   tag("Worked", "ok") if res == "success" else tag("Failed", "bad") if failed else tag(res or "—"))
+            + item("Energy tracker", f"Last reading {ago(tr.get('last_update')) or 'unknown'}" if ok_dict(tr) else "",
+                   tag({"running": "Running", "stale": "Stuck", "stopped": "Stopped"}.get(st, "Not set"), {"running": "ok", "stale": "warn", "stopped": "bad"}.get(st))))
+    return page("bots", half(box("Bots", bots or '<p class="empty">No bot containers found. Any container with "bot" in its name shows here.</p>', "Press one to see its logs."),
+                             box("Automation", auto, esc(g["error"]) if g.get("error") else "Pushing to main on GitHub rebuilds that app on this server.")))
 
+
+def panel_minecraft(d, sec):
+    worlds = [c for c in (d.get("containers") or []) if c.get("world")] if ok_dict(d) else []
+    pl = sec.get("playit") if ok_dict(sec) else None
+    return page("minecraft", box("Worlds", "".join(container_item(c) for c in worlds) or '<p class="empty">No MC Panel worlds found.</p>',
+                                 "Start and stop worlds in MC Panel. A stopped world is normal and never raises an alert.")
+                + box("Friends outside your home", item("playit tunnel", "If it is down, they can't connect",
+                                                        tag({"running": "Running", "stopped": "Not running"}.get(pl, "Unknown"), {"running": "ok", "stopped": "bad"}.get(pl)))))
+
+
+# ------------------------------------------------------------------ Containers
+def panel_docker(d):
+    if not ok_dict(d):
+        return page("docker", box("Docker isn't reachable", f'<p>{esc(str((d or {}).get("error", "")))}</p>'))
+    cs = d["containers"]
+    down = d.get("down") or []
+    total_mem = sum(c.get("mem_bytes") or 0 for c in cs)
+    trs = []
+    for c in cs:
+        st, lv = container_state(c)
+        mem = c.get("mem_bytes")
+        trs.append(f'<tr><td><a href="#logs-{esc(c["name"])}"><span class="dot" style="--c:{LEVEL_COLOUR[lv]}"></span>{esc(c["name"])}</a>'
+                   f'<small class="st">{esc(st)}</small></td><td class="wide mut">{esc(c.get("uptime") or "—")}</td>'
+                   f'<td class="r">{gb(mem) if mem else "—"}</td><td class="r">{c.get("restarts") or 0}</td></tr>')
+    table = ('<table class="num"><thead><tr><th>Container</th><th class="wide">Up for</th><th class="r">Memory</th><th class="r">Restarts</th></tr></thead>'
+             f'<tbody>{"".join(trs)}</tbody></table>')
+    return page("docker", figs(("Running", d["running"], f"of {d['expected']}", "Down: " + ", ".join(esc(n) for n in down) if down else "Everything that should run is running",
+                                "bad" if down else None),
+                               ("Memory", gb(total_mem), "", "All containers together"), ("Disk", gb(d.get("disk_total"))), ("Unused", gb(d.get("disk_reclaimable"))))
+                + box("All containers", table, "Press a container to see its logs. Stopped worlds and apps you switched off are not counted."))
+
+
+# ------------------------------------------------------------------ Access: security
+def panel_security(s, has_password=False, has_pin=False):
+    s = s if ok_dict(s) else {}
+    f, ufw, pl = s.get("failed_ssh_24h"), s.get("ufw"), s.get("playit")
+    server = (item("Failed SSH logins", "Last 24 hours" if f is not None else "auth.log is not readable",
+                   tag("—") if f is None else tag(f, level(f, 1, 20) if f else "ok"))
+              + item("Firewall", "ufw", tag({"enabled": "On", "disabled": "Off"}.get(ufw, "Unknown"), {"enabled": "ok", "disabled": "warn"}.get(ufw)))
+              + item("playit tunnel", "For Minecraft friends", tag({"running": "Running", "stopped": "Not running"}.get(pl, "Unknown"), {"running": "ok", "stopped": "bad"}.get(pl))))
+    login = (item("Password", "Needed to see anything" if has_password else "Anyone on your network can open this dashboard", tag("On", "ok") if has_password else tag("Not set", "warn"))
+             + item("Admin PIN", "Needed to ignore or mute" if has_pin else "Anyone who can open this can ignore and mute", tag("On", "ok") if has_pin else tag("Not set", "warn")))
+    if has_password:
+        login += '<div class="acts"><button type="button" class="btn" data-signout-all>Sign out every device</button></div>'
+    return page("security", half(box("Server", server, "To turn the firewall on, run <code>sudo ufw allow OpenSSH</code>, then <code>sudo ufw enable</code>. "
+                                     "Ports published by Docker skip ufw." if ufw == "disabled" else "Ports published by Docker skip ufw."),
+                                 box("This dashboard", login, "" if has_password else "Set DASHBOARD_PASSWORD to add a login.")))
+
+
+# ------------------------------------------------------------------ Access: devices
+def seen_text(d):
+    if d["online"]:
+        return "Online"
+    if not d["last"]:
+        return "Not seen yet"
+    return f"Seen {ago(datetime.fromtimestamp(d['last']).astimezone().isoformat())}"
+
+
+def panel_access(v, has_password):
+    how = box("How this works", '<p class="mut">Your server looks for devices on your Wi-Fi every 2 minutes. Only allowed ones can open your apps. A blocked '
+              "device keeps its internet. SSH stays open, so you can't lock yourself out.</p>"
+              '<p class="mut">Turning blocking on or off is done on the server: <code>sudo homelab-access try</code> (5 minutes, then it undoes itself), '
+              "<code>sudo homelab-access on</code> and <code>sudo homelab-access off</code>.</p>"
+              '<p class="mut">Phones can use a different address for each Wi-Fi. If a phone changes it, it shows up as a new device. '
+              "Turn off the private or random Wi-Fi address for your home Wi-Fi to stop that.</p>")
+    if v is None:
+        return page("access", box("Not set up yet", "<p>This page needs a small helper on the server that looks for devices and does the blocking. "
+                                  'The README has the commands, under "Only allow your own devices".</p>') + how)
+    top = ""
+    if v["stale"]:
+        top += box("The helper stopped answering", "<p>This list may be old. Check it on the server: <code>systemctl status homelab-access-sync.timer</code></p>")
+    if not v["on"]:
+        top += box("Blocking is off", "<p>Any device on your Wi-Fi can open your apps. Allow your own devices below first, then run "
+                   "<code>sudo homelab-access try</code> on the server.</p>")
+    elif not v["boot"]:
+        top += box("Blocking is on for now", "<p>It is not set to come back after a restart. To keep it, run <code>sudo homelab-access on</code>.</p>")
+    if not has_password:
+        top += box("Set a password to change devices", "<p>Without DASHBOARD_PASSWORD, any device could allow itself, so the buttons are off.</p>")
+    rows_ = []
+    for d in v["devices"]:
+        name = esc(d["name"] or ("Router" if d["router"] else "Unknown device"))
+        title = name + (" " + tag("New", "warn") if d["new"] else "") + (" " + tag("This device") if d["you"] else "")
+        sub = f'{seen_text(d)}{", " + esc(d["ip"]) if d["ip"] else ""}<span class="wide">{d["mac"]}{", private address" if d["private"] else ""}</span>'
+        if d["error"]:
+            sub += f'<span class="err">{esc(d["error"])}</span>'
+        st = tag("Allowed", "ok") if d["allowed"] else tag("Router") if d["router"] else tag("Blocked" if v["on"] else "Not allowed")
+        btn = ""
+        if d["waiting"]:
+            btn = tag("Working")
+        elif not d["router"]:
+            do = "block" if d["allowed"] else "allow"
+            btn = (f'<button type="button" class="btn{" pri" if d["new"] else ""}" data-access="{do}" data-mac="{d["mac"]}" data-name="{esc(d["name"])}"'
+                   f'{" data-you" if d["you"] else ""}{"" if has_password and not v["stale"] else " disabled"}>{"Block" if d["allowed"] else "Allow"}</button>')
+        kinds = " ".join(k for k, on in (("online", d["online"]), ("allowed", d["allowed"]), ("blocked", not d["allowed"] and not d["router"])) if on)
+        dot = f'<span class="dot" style="--c:var(--{"ok" if d["online"] else "line"})"></span>'
+        rows_.append(f'<div class="item dev" data-kinds="{kinds}">{dot}<div class="g"><b>{title}</b><span>{sub}</span></div>'
+                     f'<span class="wide">{st}</span>{btn}</div>')
+    ds = v["devices"]
+    chips = '<div class="chips" role="group" aria-label="Filter devices">' + "".join(
+        f'<button type="button" class="chip" data-devf="{k}">{t} {n}</button>' for k, t, n in (
+            ("all", "All", len(ds)), ("online", "Online", sum(d["online"] for d in ds)), ("allowed", "Allowed", sum(d["allowed"] for d in ds)),
+            ("blocked", "Blocked" if v["on"] else "Not allowed", sum(not d["allowed"] and not d["router"] for d in ds)))) + "</div>"
+    return page("access", top + chips + box("Devices on your Wi-Fi", "".join(rows_) or '<p class="empty">The first scan is running.</p>') + how)
+
+
+# ------------------------------------------------------------------ Home
+def panel_home(sysd, bat, hist, e, rows, live, t, d, imm, g, attention, ld=None, recent=None):
+    s = sysd if ok_dict(sysd) else {}
+    red = [a for a in attention if a[0] == "🔴"]
+    todo = [a for a in attention if a[0] not in ("🔴", "⚪")]
+    quiet = [a for a in attention if a[0] == "⚪"]  # ignored / muted: shown grey, not counted
+    apps = f"{d['running']} of {d.get('expected') or d['total']} apps are up." if ok_dict(d) else "Docker is not reachable."
+    jobs = f" {len(todo)} small job{'s' if len(todo) != 1 else ''} when you have time." if todo else ""
+    if red:
+        title = esc(red[0][1]) if len(red) == 1 else f"{len(red)} problems need you"
+    else:
+        title = "Everything is running" if ok_dict(d) else "Can't see your apps"
+    head = f'<div class="ph"><h1>{title}</h1><p>{apps}{jobs}</p></div>'
+    alerts = "".join(f'<div class="alert">{icon("alert-outline", "var(--bad)", 24)}<div class="g"><b>{esc(w)}</b><div>{esc(x)}</div></div>'
+                     f'<a class="btn" href="#{"incidents" if tab == "docker" else tab}">See what happened</a></div>' for _, w, x, tab in red)
+    tc, cpu, rp, dp = s.get("cpu_temp_c"), s.get("cpu_percent"), s.get("ram_percent"), s.get("disk_percent")
+    b = bat if ok_dict(bat) else {}
+    ch = b.get("charge_percent")
+    on_batt = (b.get("status") or "").lower() == "discharging"
+
+    def vit(href, name, v, unit, lv, pct, sub):
+        cls = f' class="{lv}"' if lv in ("warn", "bad") else ""
+        return f'<a href="#{href}"><span>{name}</span><strong{cls}>{v}<small>{unit}</small></strong>{meter(pct, lv)}<span>{sub}</span></a>'
+    vitals = ('<div class="vit num">' + vit("performance", "Processor", whole(cpu), "%", level(cpu, 70, 90), cpu, "Busy" if (cpu or 0) >= 70 else "Fine")
+              + vit("performance", "Temperature", whole(tc), "°C", level(tc, 75, 90), tc, "Fine up to 80")
+              + vit("performance", "Memory", whole(rp), "%", level(rp, 80, 92), rp, f"{gb((s.get('ram_total_bytes') or 0) - (s.get('ram_used_bytes') or 0))} free")
+              + vit("storage", "Disk", whole(dp), "%", level(dp, 80, 90), dp, f"{gb((s.get('disk_total_bytes') or 0) - (s.get('disk_used_bytes') or 0))} free")
+              + vit("power", "Battery", whole(ch), "%", "bad" if on_batt else None, ch, battery_text(b)) + "</div>")
     quick = [l for l in (ld or {}).get("links", []) if l["group"] != "External"]
-    links = ('<div class="links">' + "".join(app_link(l) for l in quick) + "</div>" if quick else
-             '<p class="empty">No apps with a web page found yet. Any container that publishes a port shows up here.</p>')
-
-    body = (banner + '<div class="sec">Server vitals</div><div class="g6">' + "".join(vit) + "</div>"
-            + '<div class="sec">Services</div><div class="g5">' + power + traffic + cont + immich + runner + "</div>"
-            + recent_incidents_card(recent)
-            + '<div class="sec">Quick links</div>' + links)
-    return page("home", body)
-
-
-# ------------------------------------------------------------------ Links (auto-discovered)
-GROUP_INFO = {
-    "Apps": ("apps", "Web apps running on the server."),
-    "Minecraft": ("minecraft", "MC Panel and every Minecraft world. Worlds have no web page; start and stop them in MC Panel."),
-    "Monitoring": ("chart-areaspline", "Tools that watch the server."),
-    "Projects": ("folder-wrench-outline", "Your own apps. Anything new with a published port appears here automatically."),
-    "External": ("web", "Useful sites outside the server."),
-}
-STATE_LEVEL = {"running": "ok", "restarting": "warn", "paused": "warn"}
-
-
-def state_dot(state):
-    lv = STATE_LEVEL.get(state, "bad")
-    word = {"ok": "Running", "warn": state.capitalize()}.get(lv, "Stopped")
-    return f'<span class="sdot" style="--c:{LEVEL_COLOUR[lv]}" title="{word}"></span>'
+    launch = ('<div class="launch">' + "".join(
+        f'<a {link_attrs(l)}>{icon(l["icon"], "var(--acc)", 26)}{esc(l["name"])}'
+        + ("" if l["state"] == "running" else '<span class="dot" role="img" aria-label="Stopped" style="--c:var(--bad)"></span>') + "</a>" for l in quick) + "</div>"
+        if quick else '<p class="empty">No apps with a web page found yet. Any container that publishes a port shows up here.</p>')
+    jobs_ = "".join(item(esc(w), esc(x), tag("To do", "warn"), f"#{tab}") for _, w, x, tab in todo)
+    jobs_ += "".join(item(esc(w), esc(x), tag("Ignored"), f"#{tab}") for _, w, x, tab in quiet)
+    e, tt, i = (x if isinstance(x, dict) else {} for x in (e, t, imm))
+    g = g if isinstance(g, dict) else {}
+    tk, tot, res = e.get("today_kwh"), tt.get("today_total"), g.get("last_run_status")
+    qa = i.get("queue_active")
+    today_ = (item(f"{tk:.2f} kWh" if tk is not None else "Power", (f"₹{e.get('today_cost_inr') or 0:.2f} today" + (f", about ₹{e['projected_bill_inr']:.0f} this month" if e.get("projected_bill_inr") else ""))
+                   if tk is not None else NO_LIVE, "", "#power", "flash-outline")
+              + item(f"{gb(tot)} internet" if tot is not None else "Internet", f"{gb(tt.get('today_rx'))} down, {gb(tt.get('today_tx'))} up" if tot is not None else NO_LIVE, "", "#network", "earth")
+              + item(f"{num(i.get('photos'))} photos", esc(i.get("error") or "Not connected") if qa is None else "Immich has nothing to process" if qa + i.get("queue_waiting", 0) == 0
+                     else f"Immich is processing, {i.get('queue_waiting')} waiting", "", "#immich", "image-multiple-outline")
+              + item("Last deploy worked" if res == "success" else "Last deploy failed" if res in ("failure", "cancelled", "timed_out") else "Deploys",
+                     f"{esc(g.get('last_run_repo') or 'None yet')}, {ago(g.get('last_run_at')) or 'never'}", "", "#bots", "source-branch"))
+    return page("home", head + alerts + vitals + '<div class="two"><div>' + box("Open an app", launch, "", ("All apps", "#apps")) + recent_incidents_card(recent)
+                + "</div><div>" + (box("When you have time", jobs_) if jobs_ else "") + box("Today", today_) + "</div></div>")
 
 
-def app_link(l, big=False):
+# ------------------------------------------------------------------ Apps (auto-discovered)
+GROUP_INFO = {"Minecraft": "Worlds have no web page. Start and stop them in MC Panel."}
+
+
+def link_attrs(l):
     """A discovered app. The browser fills in href from its own hostname + port (web/app.js)."""
-    c = l["color"]
-    new = '<span class="newb">NEW</span>' if l.get("new") else ""
-    stopped = "" if l["state"] == "running" else '<span class="stopped">Stopped</span>'
-    url = (f'<span class="url"><span data-hostport>…</span>{esc(l["path"]) if l["path"] != "/" else ""}</span>' if big else "")
-    return (f'<a class="lnk applink{" big" if big else ""}" href="#links" target="_blank" rel="noopener" '
-            f'data-port="{int(l["port"])}" data-path="{esc(l["path"])}" data-scheme="{esc(l["scheme"])}">'
-            f'<span class="li" style="background:color-mix(in srgb,{c} 18%,transparent)">{icon(l["icon"], c, 26 if big else 22)}</span>'
-            f'<span class="lt"><b>{esc(l["name"])}{new}</b><span>{esc(l["description"])}</span>{url}</span>'
-            f'{stopped}{state_dot(l["state"])}</a>')
+    return (f'href="#apps" target="_blank" rel="noopener" data-port="{int(l["port"])}" data-path="{esc(l["path"])}" '
+            f'data-scheme="{esc(l["scheme"])}"')
 
 
-def ext_link(name, desc, url, ic, c):
-    return (f'<a class="lnk big" href="{esc(url)}" target="_blank" rel="noopener">'
-            f'<span class="li" style="background:color-mix(in srgb,{c} 18%,transparent)">{icon(ic, c, 26)}</span>'
-            f'<span class="lt"><b>{esc(name)}</b><span>{esc(desc)}</span>'
-            f'<span class="url">{esc(url.split("://", 1)[-1])}</span></span></a>')
-
-
-def world_tile(w):
-    up = w["state"] == "running"
-    lv = "ok" if up else (None if w["managed"] else "bad")  # stopped MC Panel worlds are normal
-    note = ("Running" if up else "Stopped") + (" · managed by MC Panel" if w["managed"] else " · standalone server")
-    return (f'<div class="lnk big world"><span class="li" style="background:color-mix(in srgb,#4ade80 14%,transparent)">'
-            f'{icon("minecraft", "#4ade80" if up else MUTED, 26)}</span>'
-            f'<span class="lt"><b>{esc(w["name"])}</b><span>{note}</span><span class="url">{esc(w.get("status") or "")}</span></span>'
-            f'<span class="sdot" style="--c:{LEVEL_COLOUR[lv]}"></span></div>')
+def app_card(attrs, ic, name, desc, state=None, new=False):
+    dot = "" if state is None else f'<span class="dot" role="img" aria-label="{"Running" if state == "running" else "Stopped"}" style="--c:var(--{"ok" if state == "running" else "bad"})"></span>'
+    return (f'<a class="app" {attrs}>{icon(ic, "var(--acc)", 24)}<span class="g"><b>{esc(name)}{" " + tag("New") if new else ""}</b>'
+            f'<span>{esc(desc)}</span></span>{dot}</a>')
 
 
 def panel_links(ld):
@@ -864,25 +755,22 @@ def panel_links(ld):
     ld = ld if isinstance(ld, dict) else {}
     groups = {}
     for l in ld.get("links", []):
-        groups.setdefault(l["group"], []).append(app_link(l, big=True))
+        groups.setdefault(l["group"], []).append(app_card(link_attrs(l), l["icon"], l["name"], l["description"], l["state"], l.get("new")))
     for w in ld.get("worlds", []):
-        groups.setdefault("Minecraft", []).append(world_tile(w))
-    groups["External"] = [ext_link(*x) for x in EXTERNAL]
+        up = w["state"] == "running"
+        groups.setdefault("Minecraft", []).append(app_card('href="#minecraft"', "minecraft", w["name"], "Running" if up else "Stopped",
+                                                           "running" if up else None if w["managed"] else "stopped"))
+    groups["External"] = [app_card(f'href="{esc(url)}" target="_blank" rel="noopener"', ic, name, desc) for name, desc, url, ic, _ in EXTERNAL]
     names = [g for g in GROUP_ORDER if g in groups] + sorted(g for g in groups if g not in GROUP_ORDER)
     out = []
     if "error" in ld:
         out.append(f'<p class="empty">Couldn\'t read Docker to find apps ({esc(str(ld["error"]))}).</p>')
     for g in names:
-        ic, desc = GROUP_INFO.get(g, ("folder-outline", "Grouped with the homelab.group label."))
-        out.append(f'<div class="lgroup"><h2>{icon(ic, "#94a3b8", 18)}{esc(g)} <small>{len(groups[g])}</small></h2>'
-                   f'<p>{desc}</p><div class="links l3">{"".join(groups[g])}</div></div>')
-    n = len(ld.get("links", []))
-    out.append(f'<p class="ex" style="margin-top:18px">Found {n} app{"s" if n != 1 else ""} automatically from Docker: '
-               'every container that publishes a port gets a link, except databases and this dashboard. '
-               'Green = running, red = stopped, NEW = first seen in the last 24 h. '
-               'Customise one with Docker labels like <code>homelab.name</code>, <code>homelab.icon</code>, '
-               '<code>homelab.group</code> or hide it with <code>homelab.hide=true</code>.</p>')
-    return page("links", "".join(out))
+        note = f'<p class="mut">{GROUP_INFO[g]}</p>' if g in GROUP_INFO else ""
+        out.append(f'<section class="grp"><h2>{esc("Outside the server" if g == "External" else "Your projects" if g == "Projects" else g)}</h2>{note}<div class="apps">{"".join(groups[g])}</div></section>')
+    out.append('<p class="note">Every container that publishes a port appears here by itself, except databases and this dashboard. Change a name, icon or group '
+               'with Docker labels such as <code>homelab.name</code>, or hide one with <code>homelab.hide=true</code>.</p>')
+    return page("apps", "".join(out))
 
 
 # ------------------------------------------------------------------ Incidents
@@ -935,12 +823,12 @@ def rules_section(rules, label_ignored, admin):
         until = ""
         if r.get("until"):
             left = max(0, int(r["until"] - time.time()))
-            until = f' · ends in {left // 3600} h {left % 3600 // 60} min' if left >= 3600 else f' · ends in {left // 60} min'
+            until = f', ends in {left // 3600} h {left % 3600 // 60} min' if left >= 3600 else f', ends in {left // 60} min'
         btn = (f'<button type="button" class="mbtn" data-unrule="{r["id"]}">Un-ignore</button>' if admin == "on"
                else '<span class="igtag">PIN required</span>')
         rows_.append(f'<div class="rrow"><span><b>{esc(r["label"] or r["value"])}</b>'
                      f'<small>{ {"container": "container", "error": "error line", "mute": "mute"}.get(r["kind"], r["kind"])}'
-                     f' · since {inc_when(r["created"])}{until}</small></span>{btn}</div>')
+                     f', since {inc_when(r["created"])}{until}</small></span>{btn}</div>')
     for name in label_ignored:
         rows_.append(f'<div class="rrow"><span><b>Ignore container {esc(name)}</b><small>set by the Docker label '
                      f'<code>homelab.ignore: "true"</code>; remove the label to undo</small></span></div>')
@@ -981,10 +869,10 @@ def inc_minor(inc):
 
 def inc_badge(inc):
     if inc["status"] == "open":
-        c, word = (BADC if inc["priority"] != "low" else WARNC), "OPEN"
+        c, word = (BADC if inc["priority"] != "low" else WARNC), "Open"
     else:
-        c, word = (WARNC if inc_minor(inc) else OKC), "RESOLVED"
-    return f'<span class="ibadge" style="--c:{c}">{word} · {inc_duration(inc)}</span>'
+        c, word = (WARNC if inc_minor(inc) else OKC), "Resolved"
+    return f'<span class="ibadge" style="--c:{c}">{word}, {inc_duration(inc)}</span>'
 
 
 def inc_title(inc):
@@ -1038,7 +926,7 @@ def inc_facts(inc, alerts_on):
             if inc["type"] == "crash_loop" and ev["exit_code"] == 0:
                 code_note = "exits by itself, then Docker restarts it"
             if ev.get("state_exit_code") is not None:
-                code_note = f"last stop · Docker's state says {ev['state_exit_code']}"
+                code_note = f"last stop, Docker's state says {ev['state_exit_code']}"
         restarts = f"{rr} in 15 min" if rr else (ev.get("restarts") if ev.get("restarts") is not None else "—")
         return ('<div class="facts">'
                 + fact("Exit code", exit_short(code), None if code in (None, 0) else "bad", code_note)
@@ -1134,7 +1022,7 @@ def inc_metric_extra(inc):
     series = ev.get("series") or []
     out = ""
     if len(series) >= 2:
-        out += line_chart([t for t, _ in series], [(inc["target"], "#f87171", [v for _, v in series])], height=190, W=1280)
+        out += line_chart([t for t, _ in series], [(inc["target"], "var(--c1)", [v for _, v in series])], height=190, W=900)
     if ev.get("top_processes"):
         out += ('<div class="topgrid">' + "".join(
             f'<div class="row"><span class="k">{esc(p["name"])}</span><span class="v">{cpu_share(p["cpu"])}</span></div>'
@@ -1159,7 +1047,7 @@ def inc_card_full(inc, alerts_on, admin="locked"):
                 + (f"; it exited with code {code}" if code is not None else "") + "</code></div>")
     else:
         head = ""
-    collapse = "" if open_ else '<a class="collapse" href="#incidents">Collapse ▲</a>'
+    collapse = "" if open_ else '<a class="collapse" href="#incidents">Collapse</a>'
     body = (head + f'<p class="iexplain">{esc(inc.get("summary") or "")}</p>' + inc_facts(inc, alerts_on)
             + (inc_metric_extra(inc) if inc["kind"] == "metric" else "")
             + '<div class="isplit"><div><h4>Timeline</h4>' + inc_timeline(inc) + "</div></div>" + inc_logs(inc))
@@ -1186,25 +1074,15 @@ def inc_card_compact(inc, admin="locked"):
             + (f'<span class="icmenu">{menu}</span>' if menu else "") + "</div>")
 
 
-def stat_tile(title, ic, value, sub, lv=None):
-    colour = f' style="color:{LEVEL_COLOUR[lv]}"' if lv else ""
-    return (f'<div class="stat"><div class="th">{icon(ic, LEVEL_COLOUR[lv] if lv else "var(--accent)", 18)}<span>{esc(title)}</span></div>'
-            f'<div class="tv"{colour}>{esc(str(value))}</div><div class="tm">{esc(sub)}</div></div>')
-
-
 def panel_incidents(items, f, stats, full, open_id, alerts_on, persistent, admin="locked", rules=(), label_ignored=()):
     top = stats.get("top")
     up = stats.get("uptime", 100)
     down_min = int(stats.get("down_secs", 0) // 60)
-    tiles = ('<div class="stats">'
-             + stat_tile("Open now", "alert-octagon-outline", stats["open"], "needs attention" if stats["open"] else "all clear",
-                         "bad" if stats["open"] else "ok")
-             + stat_tile("Last 7 days", "calendar-week", stats["week"], "incidents")
-             + stat_tile("Most incidents", "podium", top[0] if top else "—", f"{top[1]} in 7 days" if top else "nothing yet")
-             + stat_tile("Uptime (7 d)", "check-decagram-outline", f"{up:.2f}%" if up < 99.995 else "100%",
-                         f"apps down for {down_min} min" if down_min else "no app or server downtime",
-                         "ok" if up >= 99.5 else "warn" if up >= 98 else "bad")
-             + "</div>")
+    tiles = figs(("Open now", stats["open"], "", "Needs you" if stats["open"] else "All clear", "bad" if stats["open"] else None),
+                 ("Last 7 days", stats["week"], "", "Incidents"),
+                 ("Most often", top[1] if top else 0, "time" if top and top[1] == 1 else "times", esc(top[0]) if top else "Nothing yet"),
+                 ("Uptime, 7 days", f"{up:.2f}" if up < 99.995 else "100", "%", f"Apps down for {down_min} min" if down_min else "No downtime",
+                  "bad" if up < 98 else "warn" if up < 99.5 else None))
 
     def pill_(key, value, label):
         q = dict(f, **{key: value})
@@ -1227,7 +1105,7 @@ def panel_incidents(items, f, stats, full, open_id, alerts_on, persistent, admin
         else:
             cards.append(inc_card_compact(i, admin))
     empty = ('<div class="ienpty">Nothing ignored.</div>' if f.get("show") == "ignored"
-             else '<div class="ienpty">No incidents here. 🎉 Everything stayed up.</div>')
+             else '<div class="ienpty">No incidents here.</div>')
     foot = ('<p class="ex" style="margin-top:14px">An incident starts when a problem lasts over a minute (crashes and '
             'out-of-memory kills at once) and ends after a minute back to normal. Kept for 30 days.'
             + ("" if persistent else " <b>Kept in memory only</b> (no /data volume).") + "</p>")
@@ -1240,17 +1118,16 @@ def panel_logs(name, logs, err_idx, headline):
     head = f'<div class="errbox"><code>{esc(headline)}</code></div>' if headline else ""
     sec = inc_logs(inc, title=f"Current logs: {name}", note="The last 200 lines, refreshed every 20 s.")
     return page("incidents", f'<a class="back" href="#incidents">← Incidents</a>{head}'
-                             f'<article class="icard full" style="--c:#94a3b8">{sec}</article>')
+                             f'<article class="icard full" style="--c:var(--ink3)">{sec}</article>')
 
 
 def recent_incidents_card(recent):
     if not recent:
         return ""
     items, n_open = recent.get("items") or [], recent.get("open") or 0
-    badge = (f'<span class="ibadge" style="--c:{BADC}">{n_open} open</span>' if n_open
-             else f'<span class="ibadge" style="--c:{OKC}">all clear</span>')
     rank = {"urgent": 0, "high": 1, "low": 2}
     items = sorted(items, key=lambda i: (i["status"] != "open", rank.get(i["priority"], 3), -i["started"]))
-    rows = "".join(inc_card_compact(i) for i in items[:3]) or '<div class="ienpty small">No incidents in the last 7 days. 🎉</div>'
-    return (f'<div class="sec">Recent incidents {badge}<a class="seclink" href="#incidents">See all →</a></div>'
-            f'<div class="ilist home">{rows}</div>')
+    rows = "".join(item(esc(inc_title(i)), f'{inc_when(i["started"])}, {"open for" if i["status"] == "open" else "lasted"} {inc_duration(i)}',
+                        tag("Open", "bad") if i["status"] == "open" else tag("Resolved"), f'#incidents/{i["id"]}') for i in items[:3])
+    return box("Recent incidents" + (f" ({n_open} open)" if n_open else ""), rows or '<p class="empty">No incidents in the last 7 days.</p>',
+               "", ("All incidents", "#incidents"))

@@ -183,6 +183,8 @@ class Store:
                 CREATE INDEX IF NOT EXISTS inc_status ON incidents(status, key);
                 CREATE INDEX IF NOT EXISTS inc_started ON incidents(started);
                 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+                CREATE TABLE IF NOT EXISTS samples (
+                  ts INTEGER PRIMARY KEY, cpu REAL, ram REAL, temp REAL, delay REAL, disk INTEGER);
                 CREATE TABLE IF NOT EXISTS rules (
                   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, label TEXT,
                   created REAL, until REAL);
@@ -321,10 +323,21 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", (k, str(v)))
             self.db.commit()
 
+    def add_sample(self, ts, cpu, ram, temp, delay, disk):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?,?,?,?)", (int(ts), cpu, ram, temp, delay, disk))
+            self.db.commit()
+
+    def samples(self, since):
+        """One row per 5 minutes: (ts, cpu %, ram %, cpu temp, internet delay ms, disk bytes used)."""
+        with self.lock:
+            return [tuple(r) for r in self.db.execute("SELECT * FROM samples WHERE ts>=? ORDER BY ts", (since,))]
+
     def prune(self, now):
         cutoff = now - KEEP_DAYS * 86400
         with self.lock:
             self.db.execute("DELETE FROM incidents WHERE status='resolved' AND ended < ?", (cutoff,))
+            self.db.execute("DELETE FROM samples WHERE ts < ?", (cutoff,))
             self.db.commit()
             if self.persistent:
                 self.db.execute("PRAGMA incremental_vacuum")

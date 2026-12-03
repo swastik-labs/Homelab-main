@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Homelab dashboard: UI prototype</title>
+<style>
+:root{--bg:#f7f7f8;--panel:#fff;--sunk:#ececf0;--line:#e7e7eb;--ink:#17181c;--ink2:#585b64;--ink3:#737680;
+--acc:#2f55d4;--acc-bg:#e8edfd;--on-acc:#fff;--warn:#8a5200;--warn-bg:#fdf1d9;--bad:#b3261e;--bad-bg:#fdecea;--ok:#1f8a4d;
+--c1:#3d63dd;--c2:#c2652a;--c3:#0c8f7c;--grid:#ededf0}
+[data-theme=dark]{color-scheme:dark;--bg:#0f1012;--panel:#18191c;--sunk:#292a30;--line:#292a30;--ink:#ededf0;--ink2:#a5a7b0;--ink3:#868994;
+--acc:#93abff;--acc-bg:#222a45;--on-acc:#0e1533;--warn:#f0b95a;--warn-bg:#35290f;--bad:#ff9d92;--bad-bg:#3d1f1c;--ok:#5fcf8b;
+--c1:#6b86e0;--c2:#cf7238;--c3:#2b9c88;--grid:#26272c}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+h1,h2,h3,p{margin:0}
+h1{font-size:26px;line-height:1.25;font-weight:650;letter-spacing:-.015em}
+h2{font-size:16px;font-weight:650}
+button,input,select{font:inherit;color:inherit}
+a{color:inherit}
+svg.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+.mut{color:var(--ink2)}.sm{font-size:13px}
+/* preview bar: not part of the dashboard */
+#pv{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 16px;background:#2a2b31;color:#e6e6ea;font-size:13px}
+#pv b{margin-right:auto;font-weight:600}
+#pv button{background:transparent;border:1px solid #666872;border-radius:6px;padding:4px 10px;cursor:pointer;color:inherit}
+#pv button[aria-pressed=true]{background:#e6e6ea;color:#17181c}
+/* shell */
+.shell{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:calc(100vh - 46px)}
+.side{border-right:1px solid var(--line);padding:22px 12px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:calc(100vh - 46px)}
+.brand{padding:0 10px 20px}.brand b{display:block;font-size:17px;font-weight:650}
+.live{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--ink2)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none;display:inline-block}
+.dot.off{background:transparent;border:2px solid var(--ink3)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;align-items:center;gap:12px;padding:10px;border-radius:8px;text-decoration:none;color:var(--ink2);font-weight:500}
+.nav a:hover{background:var(--sunk)}
+.nav a[aria-current]{background:var(--acc-bg);color:var(--acc);font-weight:650}
+.badge{margin-left:auto;background:var(--bad);color:var(--panel);font-size:12px;font-weight:650;min-width:20px;text-align:center;border-radius:10px;padding:0 6px}
+.side .end{margin-top:auto;display:flex;gap:6px;padding:0 4px}
+main{padding:30px 36px 60px;max-width:1120px;width:100%;min-width:0}
+.ph{display:flex;align-items:flex-start;gap:16px;margin-bottom:22px}.ph>div{flex:1;min-width:0}.ph p{color:var(--ink2);margin-top:3px}
+/* controls */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-weight:550;text-decoration:none;white-space:nowrap}
+.btn:hover{border-color:var(--ink3)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
+.btn.bad{color:var(--bad)}.btn.ico{padding:6px 9px}
+.seg{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:22px;overflow-x:auto;scrollbar-width:none}
+.seg a{padding:9px 12px;text-decoration:none;color:var(--ink2);white-space:nowrap;border-bottom:2px solid transparent;font-weight:550}
+.seg a[aria-current]{color:var(--ink);border-color:var(--acc)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.chips button{border:1px solid var(--line);background:transparent;border-radius:8px;padding:5px 12px;cursor:pointer;color:var(--ink2)}
+.chips button[aria-pressed=true]{background:var(--acc-bg);border-color:var(--acc);color:var(--acc);font-weight:600}
+.tag{font-size:13px;font-weight:600;padding:2px 9px;border-radius:6px;white-space:nowrap;background:var(--sunk);color:var(--ink2)}
+.tag.warn{background:var(--warn-bg);color:var(--warn)}.tag.bad{background:var(--bad-bg);color:var(--bad)}.tag.ok{background:var(--acc-bg);color:var(--acc)}
+/* blocks */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;min-width:0}
+.panel+.panel,.stack>*+*{margin-top:16px}
+.two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start}
+.half{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.two>.panel,.half>.panel{margin-top:0}
+.hh{display:flex;align-items:baseline;gap:10px;margin-bottom:8px}.hh h2{flex:1}
+.hh a{font-size:14px;color:var(--acc);font-weight:550}
+.row{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line);text-decoration:none;min-width:0}
+.hh+.row,.row.first{border-top:0}
+.row .g{flex:1;min-width:0}.row .g b{font-weight:600;display:block;overflow-wrap:anywhere}.row .g span{color:var(--ink2);font-size:13px;display:block}
+.row>svg{color:var(--ink2)}
+a.row:hover b{color:var(--acc)}
+.vit{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:0 0 16px}
+.vit a{padding:15px 18px;text-decoration:none;border-left:1px solid var(--line);min-width:0}.vit a:first-child{border:0}
+.vit strong{display:block;font-size:25px;line-height:1.25;font-weight:600;letter-spacing:-.02em}
+.vit strong small{font-size:14px;font-weight:500;color:var(--ink2);letter-spacing:0;margin-left:3px}
+.vit span{font-size:13px;color:var(--ink2)}
+.meter{height:6px;border-radius:3px;background:var(--sunk);margin:8px 0 5px;overflow:hidden}.meter i{display:block;height:100%;background:var(--acc);border-radius:3px}
+.meter.bad i{background:var(--bad)}
+.alert{display:flex;gap:14px;align-items:center;border-radius:12px;padding:16px 20px;background:var(--bad-bg);margin-bottom:16px}
+.alert svg{color:var(--bad);width:26px;height:26px}.alert .g{flex:1;min-width:0}.alert b{color:var(--bad)}
+.apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.app{display:flex;align-items:center;gap:12px;padding:13px 14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;text-decoration:none;min-width:0}
+.app:hover{border-color:var(--acc)}.app svg{color:var(--acc)}.app .g{flex:1;min-width:0}.app b{display:block;font-weight:600}.app span.s{font-size:13px;color:var(--ink2);display:block}
+.grp{font-size:14px;font-weight:650;margin:22px 0 10px}.grp:first-child{margin-top:0}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-weight:550;color:var(--ink2);font-size:13px;padding:0 10px 8px 0}
+td{padding:10px 10px 10px 0;border-top:1px solid var(--line)}
+th.r,td.r{text-align:right;padding-right:0}td.r+td.r,th.r+th.r{padding-left:16px}
+.fig{font-size:30px;font-weight:600;letter-spacing:-.02em;line-height:1.2}.fig small{font-size:15px;font-weight:500;color:var(--ink2);margin-left:4px;letter-spacing:0}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px 24px}
+.figs p{font-size:13px;color:var(--ink2)}
+.leg{display:flex;gap:16px;font-size:13px;color:var(--ink2);flex-wrap:wrap}.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+.chart{display:block;width:100%;height:auto;overflow:visible}.chart text{fill:var(--ink2);font-size:12px}.chart .v{fill:var(--ink);font-weight:600}
+.chart .hit:hover+.hl,.chart .hit:focus+.hl{opacity:1}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--panel);padding:6px 10px;border-radius:6px;font-size:13px;z-index:30;white-space:pre-line;display:none}
+pre{background:#141518;color:#dcdde3;border-radius:8px;padding:14px;margin:8px 0 0;font:13px/1.6 "Cascadia Code",Consolas,ui-monospace,monospace;overflow-x:auto}
+pre .e{color:#ffaba2}
+.inc{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:10px}
+.inc summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;padding:14px 18px}
+.inc summary::-webkit-details-marker{display:none}
+.inc summary .g{flex:1;min-width:0}.inc summary b{font-weight:600}.inc summary span.s{display:block;font-size:13px;color:var(--ink2)}
+.inc .body{padding:4px 18px 18px;border-top:1px solid var(--line)}
+.facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:14px 0}.facts span{display:block;font-size:13px;color:var(--ink2)}.facts b{font-weight:600}
+.tl{list-style:none;margin:6px 0 14px;padding:0}.tl li{display:flex;gap:14px;padding:5px 0}.tl time{color:var(--ink2);min-width:74px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+code{background:var(--sunk);padding:2px 6px;border-radius:5px;font:13px "Cascadia Code",Consolas,ui-monospace,monospace;overflow-wrap:anywhere}
+/* login + dialogs */
+.login{min-height:calc(100vh - 46px);display:grid;place-items:center;padding:20px}
+.login form{width:100%;max-width:350px}.login label,dialog label{display:block;font-weight:550;margin:18px 0 6px}
+input[type=text],input[type=password]{width:100%;min-height:44px;border:1px solid var(--ink3);border-radius:8px;background:var(--panel);padding:8px 12px}
+.err{color:var(--bad);font-size:14px;min-height:21px;margin:6px 0}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink);padding:22px;width:min(400px,calc(100vw - 32px))}
+dialog::backdrop{background:rgba(10,16,13,.5)}dialog .acts{justify-content:flex-end;margin-top:20px}
+#toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:8px;display:none;z-index:40;max-width:90vw}
+.mtop{display:none}
+/* quiet pass */
+.side{border-right:0}.panel,.vit{border-color:transparent}.panel{padding:22px 24px}
+.vit a{border-left:0!important;border-top:0!important;padding:20px 22px}.vit strong{font-size:27px}
+.panel+.panel,.panel+.half,.half+.panel,.half+.half,.stack>*+*{margin-top:20px}.two,.half{gap:20px}.half{align-items:stretch}.half>.panel,.two>.panel{margin-top:0}.vit,.alert{margin-bottom:24px}
+.hh a{text-decoration:none}.hh a:hover{text-decoration:underline}
+.row{border-top-color:var(--line);padding:12px 0}
+.tag{background:none;padding:0;font-weight:500}.tag.warn,.tag.bad{padding:2px 9px;font-weight:600}.tag.warn{background:var(--warn-bg)}.tag.bad{background:var(--bad-bg)}
+.tag.ok{background:none;color:var(--ink2)}.tag.ok:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:7px}
+.app,.inc{border-color:transparent}.launch{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.launch a{display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px 4px;border-radius:10px;text-decoration:none;font-size:14px;font-weight:550;position:relative}
+.launch a:hover{background:var(--sunk)}.launch svg{width:26px;height:26px;color:var(--acc)}.launch .dot{position:absolute;top:12px;left:calc(50% + 14px)}
+.row .g .tag{display:inline-block;margin-left:6px}.row .g .tag.warn{color:var(--warn)}
+.split{display:flex;gap:2px;height:14px;margin:16px 0 14px}.split i{border-radius:3px;min-width:4px}.leg b{color:var(--ink);font-weight:600}
+.core{display:grid;grid-template-columns:64px 1fr 40px;gap:12px;align-items:center;padding:7px 0}.core .meter{margin:0}.core b{text-align:right;font-weight:600}
+@media (max-width:1000px){.vit{grid-template-columns:repeat(3,minmax(0,1fr))}.vit a:nth-child(4){border-left:0}.vit a:nth-child(n+4){border-top:1px solid var(--line)}
+.two,.half{grid-template-columns:minmax(0,1fr)}.figs,.facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:760px){
+.shell{display:block}.side{position:fixed;inset:auto 0 0 0;height:auto;z-index:20;background:var(--panel);border:0;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+.side .brand,.side .end{display:none}.nav{flex-direction:row}
+.nav a{flex:1;flex-direction:column;gap:2px;padding:6px 2px;font-size:12px;position:relative;min-width:0}
+.nav a[aria-current]{background:none}.nav .badge{position:absolute;top:1px;left:calc(50% + 6px)}
+.mtop{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line)}.mtop b{flex:1}
+main{padding:20px 16px 100px}h1{font-size:23px}
+.seg{flex-wrap:wrap;overflow:visible;gap:0 2px}.seg a{padding:10px 9px}.panel{padding:18px 16px}
+.vit{grid-template-columns:repeat(2,minmax(0,1fr))}.vit a{border-left:0;border-top:1px solid var(--line);padding:12px 16px}.vit a:nth-child(-n+2){border-top:0}.vit a:nth-child(even){border-left:1px solid var(--line)}
+.vit a{padding:14px 16px}.vit a:last-child{grid-column:1/-1}
+.apps{grid-template-columns:repeat(2,minmax(0,1fr))}.app{padding:12px;gap:10px}.app span.s{display:none}
+.hide-m{display:none}#toast{bottom:92px}#pv b{width:100%}.btn{min-height:44px}.inc summary{padding:13px 14px}
+.alert{flex-wrap:wrap}.alert .btn{width:100%}}
+@media (prefers-reduced-motion:no-preference){.btn,.app,.nav a{transition:background .12s,border-color .12s}}
+</style>
+</head>
+<body>
+<div id="pv"><b>Prototype with made-up data. This bar is not part of the dashboard.</b>
+<button id="p-bad" aria-pressed="false">Show a problem</button><button id="p-login">Login screen</button><button id="p-theme">Dark / light</button></div>
+<div id="root"></div>
+<dialog id="dlg"></dialog><div id="toast" role="status"></div><div id="tip"></div>
+<script>
+const P={home:'M3 11l9-8 9 8M5 9.5V21h14V9.5M10 21v-6h4v6',apps:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',server:'M3 4h18v7H3zM3 13h18v7H3zM7 7.5h.01M7 16.5h.01',
+bell:'M6 9a6 6 0 0112 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 004 0',lock:'M12 3l8 3v5c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V6zM9 12l2 2 4-4',
+photo:'M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 5M15.5 9h.01',down:'M12 3v12M7 10l5 5 5-5M4 20h16',cube:'M12 2.5l8.5 5v9l-8.5 5-8.5-5v-9zM3.5 7.5l8.5 5 8.5-5M12 12.5v9',
+chart:'M4 20V10M10 20V4M16 20v-7M22 20H2',code:'M8 7l-5 5 5 5M16 7l5 5-5 5',bot:'M5 9h14v10H5zM12 9V5M9 13.5h.01M15 13.5h.01M2 13v3M22 13v3',phone:'M7 2.5h10v19H7zM11 18.5h2',
+pc:'M4 5h16v11H4zM2 20h20',q:'M12 17h.01M9.5 9.5a2.5 2.5 0 115 0c0 1.8-2.5 2-2.5 4M12 3a9 9 0 100 18 9 9 0 000-18',warn:'M12 4L2.5 20h19zM12 10v4M12 17h.01',up:'M20 12a8 8 0 11-2.3-5.7M20 3v5h-5',
+sun:'M12 8a4 4 0 100 8 4 4 0 000-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19',out:'M10 4H4v16h6M15 8l4 4-4 4M19 12H9',bolt:'M13 2L4 14h7l-1 8 9-12h-7z',globe:'M12 3a9 9 0 100 18 9 9 0 000-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',git:'M6 8.5v7M6 4a2 2 0 100 4 2 2 0 000-4M6 16a2 2 0 100 4 2 2 0 000-4M18 6a2 2 0 100 4 2 2 0 000-4M18 10c0 4-8 2-11 5'};
+const I=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=s=>document.querySelector(s);
+const S={sr:'24 hours',bad:false,login:false,range:'7 days',show:'All',incOpen:null,ignored:['staging-app'],
+ df:'All',dev:[{n:'Unknown phone',i:'q',on:1,s:'Joined 4 min ago',ip:'192.168.1.40',m:'aa:bb:cc:00:00:09',isNew:1},
+ {n:'My PC',i:'pc',on:1,s:'Online',ip:'192.168.1.20',m:'aa:bb:cc:00:00:01',ok:1},{n:'My phone',i:'phone',on:1,s:'Online',ip:'192.168.1.21',m:'aa:bb:cc:00:00:02',ok:1},
+ {n:'Living room TV',i:'pc',on:1,s:'Online',ip:'192.168.1.30',m:'aa:bb:cc:00:00:05'},{n:'Family tablet',i:'phone',s:'Seen yesterday',ip:'192.168.1.22',m:'aa:bb:cc:00:00:03',ok:1},
+ {n:"Friend's laptop",i:'pc',s:'Seen 3 days ago',ip:'192.168.1.35',m:'aa:bb:cc:00:00:07'}]};
+const fresh=()=>S.dev.filter(d=>d.isNew).length;
+const APPS={Apps:[['Immich','Photos and videos','photo'],['qBittorrent','Downloads','down'],['MC Panel','Minecraft servers','cube']],'Your projects':[['Bunkers','Bunk planner','code'],['Warfarin','Medicine tracker','code']],Monitoring:[['Beszel','System monitoring','chart'],['ntfy','Phone alerts','bell']]};
+const cont=()=>[['immich_server','2 days','1.0 GB',0],['immich_postgres','2 days','135 MB',0],['pvt-discord-bot','2 days','85 MB',0],['bunkers',S.bad?'':'2 days',S.bad?'–':'84 MB',S.bad?6:0],['mcpanel','2 days','74 MB',0],['mc-discord-bot','2 days','48 MB',0],['warfarin-manager','2 days','43 MB',0],['homelab-dashboard','2 days','25 MB',0],['ntfy','2 days','22 MB',0],['immich_redis','2 days','21 MB',0],['qbittorrent','2 days','20 MB',0],['beszel','2 days','15 MB',0],['caddy','2 days','11 MB',0],['beszel-agent','2 days','6 MB',0],['home-dns','2 days','1 MB',2]];
+const row=(ic,t,s,end='',href='')=>`<${href?`a href="${href}"`:'div'} class="row">${ic?I(ic):''}<div class="g"><b>${t}</b>${s?`<span>${s}</span>`:''}</div>${end}</${href?'a':'div'}>`;
+const tag=(t,c='')=>`<span class="tag ${c}">${t}</span>`;
+const head=(h,p,end='')=>`<div class="ph"><div><h1>${h}</h1><p>${p}</p></div>${end}</div>`;
+const hh=(t,l='',h='')=>`<div class="hh"><h2>${t}</h2>${l?`<a href="${h}">${l}</a>`:''}</div>`;
+const appCard=([n,s,i])=>{const d=S.bad&&n==='Bunkers';return `<a class="app" href="#apps" data-app="${n}">${I(i)}<div class="g"><b>${n}</b><span class="s">${s}</span></div><span class="dot ${d?'bad':''}" role="img" aria-label="${d?'Down':'Running'}"></span></a>`};
+const seg=(base,cur,items)=>`<nav class="seg" aria-label="Pages">${items.map(([k,t])=>`<a href="#${base}/${k}" ${k===cur?'aria-current="page"':''}>${t}</a>`).join('')}</nav>`;
+/* charts */
+function bars(days,series,unit,cols,dec){const W=innerWidth<760?350:640,H=200,L=36,B=24,T=14,n=days.length,max=Math.max(...days.map((_,i)=>series.reduce((a,s)=>a+s.v[i],0)));
+ const st=[.05,.1,.2,50,100,200,250].find(s=>max/s<=4)||500,top=Math.ceil(max/st)*st,y=v=>T+(H-T-B)*(1-v/top),bw=(W-L)/n,w=Math.min(24,bw*.6);let o='';
+ for(let g=0;g<=top+1e-9;g+=st)o+=`<line x1="${L}" x2="${W}" y1="${y(g)}" y2="${y(g)}" stroke="var(--grid)"/><text x="${L-8}" y="${y(g)+4}" text-anchor="end">${+g.toFixed(2)}</text>`;
+ days.forEach((d,i)=>{const x=L+bw*i+(bw-w)/2;let b=0;series.forEach((s,k)=>{const y1=y(b+s.v[i]),y0=y(b)-(k?2:0),h=Math.max(1,y0-y1),last=k===series.length-1,r=last?Math.min(4,h):0;
+  o+=`<path d="M${x} ${y0}V${y1+r}q0 ${-r} ${r} ${-r}H${x+w-r}q${r} 0 ${r} ${r}V${y0}z" fill="${cols[k]}"/>`;b+=s.v[i]});
+  if(n<10||i%5===0)o+=`<text x="${x+w/2}" y="${H-5}" text-anchor="middle">${d}</text>`;
+  if(i===n-1)o+=`<text class="v" x="${x+w/2}" y="${y(b)-6}" text-anchor="middle">${b.toFixed(dec)}</text>`;
+  const t=`${d}\n`+series.map((s)=>`${s.n}: ${s.v[i].toFixed(dec)} ${unit}`).join('\n');
+  o+=`<rect x="${L+bw*i}" y="${T}" width="${bw}" height="${H-T-B}" fill="transparent" data-tip="${esc(t)}"/>`});
+ return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${series.map(s=>s.n).join(' and ')} per day, in ${unit}">${o}</svg>`}
+function line(v,max,unit,name,day){const R=day?'24 hours':S.sr,HR={'1 hour':1,'24 hours':24,'7 days':168}[R],k0={'1 hour':0,'24 hours':0,'7 days':9}[R];v=v.slice(k0).concat(v.slice(0,k0));const ago=f=>{const h=f*HR;return f===0?'Now':HR===1?Math.round(h*60)+' min ago':HR===168?(h>=24?+(h/24).toFixed(1)+' days ago':+h.toFixed(1)+' h ago'):+h.toFixed(1)+' h ago'};const W=innerWidth<760?330:430,H=130,L=36,B=22,T=8,x=i=>L+(W-L-6)*i/(v.length-1),y=a=>T+(H-T-B)*(1-a/max),d=v.map((a,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(a).toFixed(1)).join('');let o='';
+ [0,max/2,max].forEach(g=>o+=`<line x1="${L}" x2="${W}" y1="${y(g)}" y2="${y(g)}" stroke="var(--grid)"/><text x="${L-8}" y="${y(g)+4}" text-anchor="end">${g}</text>`);
+ [ago(1),ago(.5),'Now'].forEach((t,k)=>o+=`<text x="${[L,(L+W)/2,W][k]}" y="${H-4}" text-anchor="${['start','middle','end'][k]}">${t}</text>`);
+ o+=`<path d="${d}L${x(v.length-1)} ${y(0)}L${L} ${y(0)}z" fill="var(--c1)" opacity=".1"/><path d="${d}" fill="none" stroke="var(--c1)" stroke-width="2" stroke-linejoin="round"/><circle cx="${x(v.length-1)}" cy="${y(v[v.length-1])}" r="4" fill="var(--c1)" stroke="var(--panel)" stroke-width="2"/>`;
+ v.forEach((a,i)=>o+=`<rect x="${x(i)-(W-L)/v.length/2}" y="0" width="${(W-L)/v.length}" height="${H-B}" fill="transparent" data-tip="${ago((v.length-1-i)/(v.length-1))}\n${name}: ${a}${unit}"/>`);
+ return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${name}, last ${R}">${o}</svg>`}
+const wave=(b,a,p,s)=>Array.from({length:49},(_,i)=>Math.round(b+a*Math.sin(i/3.1+s)+(i>=p&&i<p+2?a*6:0)+(i*7%5)*a/6));
+const D7=['Fri','Sat','Sun','Mon','Tue','Wed','Thu'],D30=Array.from({length:30},(_,i)=>String(i+1));
+/* pages */
+const V={
+home(){const b=S.bad;return (b?head('Bunkers is down','1 problem needs you. Everything else is running.'):head('Everything is running',`15 of 15 apps are up. ${2+fresh()} small jobs when you have time.`))+
+(b?`<div class="alert">${I('warn')}<div class="g"><b>Bunkers keeps crashing</b><div class="sm">6 restarts in 15 minutes. Last error: KeyError: 'DATABASE_URL'</div></div><a class="btn" href="#incidents/24">See what happened</a></div>`:'')+
+`<div class="vit num"><a href="#server"><span>Processor</span><strong>2<small>%</small></strong><div class="meter"><i style="width:2%"></i></div><span>Quiet</span></a><a href="#server"><span>Temperature</span><strong>41<small>°C</small></strong><div class="meter"><i style="width:41%"></i></div><span>Fine up to 80</span></a><a href="#server"><span>Memory</span><strong>31<small>%</small></strong><div class="meter"><i style="width:31%"></i></div><span>5.0 GB free</span></a><a href="#server"><span>Disk</span><strong>17<small>%</small></strong><div class="meter"><i style="width:17%"></i></div><span>419 GB free</span></a><a href="#server"><span>Battery</span><strong>57<small>%</small></strong><div class="meter"><i style="width:57%"></i></div><span>Plugged in</span></a></div>
+<div class="two"><div class="stack"><section class="panel"><div class="hh"><h2>Open an app</h2><a href="#apps">All apps</a></div><div class="launch">${Object.values(APPS).flat().map(([n,,i])=>`<a href="#apps" data-app="${n}">${I(i)}${n}${b&&n==='Bunkers'?'<span class="dot bad" role="img" aria-label="Down"></span>':''}</a>`).join('')}</div></section>
+<section class="panel">${hh('Recent incidents','All incidents','#incidents')}${b?row('','Bunkers keeps crashing','Started 3 min ago',tag('Open','bad'),'#incidents/24'):''}${row('','GitHub runner offline','30 Nov, lasted 29 min',tag('Resolved'),'#incidents/23')}${row('','Processor was hot','30 Nov, lasted 1 min. Immich was busy.',tag('Resolved'),'#incidents/22')}</section></div>
+<div class="stack"><section class="panel">${hh('When you have time')}${row('up','2 updates waiting','None are security fixes',tag('To do','warn'),'#server/updates')}${row('lock','Firewall is off','ufw is disabled',tag('To do','warn'),'#access/security')}${fresh()?row('q','New device on your Wi-Fi','Blocked until you allow it',tag('Decide','warn'),'#access'):''}</section>
+<section class="panel num">${hh('Today')}${row('bolt','0.18 kWh','About ₹32 this month','','#server/power')}${row('globe','329 MB internet','250 MB down, 80 MB up','','#server/network')}${row('photo','3,704 photos','Immich has nothing to process','','#apps/immich')}${row('git','Last deploy worked','23 h ago, runner is ready','','#apps/bots')}</section></div></div>`},
+apps(s='all'){let c='';const b=S.bad;
+if(s==='all')c=Object.entries(APPS).map(([g,a])=>`<h2 class="grp">${g}</h2><div class="apps">${a.map(appCard).join('')}</div>`).join('')+`<h2 class="grp">Outside the server</h2><div class="apps">${[['GitHub','Your organisation','git'],['playit.gg','Minecraft tunnel','globe'],['Discord','Bot servers','bot']].map(([n,d,i])=>`<a class="app" href="#apps" data-app="${n}">${I(i)}<div class="g"><b>${n}</b><span class="s">${d}</span></div></a>`).join('')}</div>`;
+if(s==='containers')c=`<div class="panel num" style="margin-bottom:16px"><div class="figs"><div><p>Running</p><div class="fig">${b?14:15}<small>of 15</small></div></div><div><p>Memory used</p><div class="fig">1.6<small>GB</small></div></div><div><p>Docker disk</p><div class="fig">13<small>GB</small></div></div><div><p>Could be freed</p><div class="fig">5.6<small>GB</small></div></div></div></div><div class="panel"><table class="num"><thead><tr><th>Container</th><th class="hide-m">Up for</th><th class="r">Memory</th><th class="r">Restarts</th></tr></thead><tbody>${cont().map(([n,u,m,r])=>`<tr><td><span class="dot ${u?'':'bad'}"></span>&ensp;${n}${u?'':' '+tag('Crashing','bad')}</td><td class="hide-m mut">${u||'–'}</td><td class="r">${m}</td><td class="r">${r}</td></tr>`).join('')}<tr><td class="mut"><span class="dot off"></span>&ensp;staging-app (ignored)</td><td class="hide-m mut">Stopped</td><td class="r">–</td><td class="r">0</td></tr></tbody></table></div>`;
+if(s==='immich')c=`<div class="panel num"><div class="figs"><div><p>Photos</p><div class="fig">3,704</div></div><div><p>Videos</p><div class="fig">115</div></div><div><p>Library</p><div class="fig">48<small>GB</small></div></div><div><p>Photo disk</p><div class="fig">16<small>%</small></div></div></div></div><div class="panel">${hh('Background work')}${row('','Thumbnails','Nothing waiting',tag('Idle'))}${row('','Photo details','Nothing waiting',tag('Idle'))}${row('','Video conversion','Nothing waiting',tag('Idle'))}</div>`;
+if(s==='bots')c=`<div class="half"><div class="panel">${hh('Bots')}${row('bot','pvt-discord-bot','Up 2 days, 85 MB, no restarts',tag('Running','ok'))}${row('bot','mc-discord-bot','Up 2 days, 48 MB, no restarts',tag('Running','ok'))}</div><div class="panel">${hh('Automation')}${row('git','GitHub runner','Waiting for work',tag('Ready','ok'))}${row('git','Last deploy','23 h ago',tag('Worked','ok'))}${row('bolt','Energy tracker','Last reading 20 s ago',tag('Running','ok'))}</div></div>`;
+if(s==='minecraft')c=`<div class="panel">${hh('Worlds')}${row('cube','mc-1','Stopped 9 days ago',tag('Stopped'))}${row('cube','mc-2','Stopped 11 days ago',tag('Stopped'))}<div class="acts"><a class="btn" href="#apps/minecraft" data-app="MC Panel">Open MC Panel</a></div></div><div class="panel">${hh('Friends outside your home')}${row('globe','playit tunnel','Lets friends join from anywhere',tag('Running','ok'))}</div>`;
+return head('Apps',b?'14 of 15 running':'15 of 15 running')+seg('apps',s,[['all','All apps'],['containers','Containers'],['immich','Immich'],['bots','Bots'],['minecraft','Minecraft']])+c},
+server(s='overview'){let c='';const now='<span class="num">';
+const rng=`<div class="chips" role="group" aria-label="Time range">${['1 hour','24 hours','7 days'].map(r=>`<button data-sr="${r}" aria-pressed="${S.sr===r}">${r}</button>`).join('')}</div>`;
+const figs=a=>`<div class="figs num">${a.map(([l,v,u,n])=>`<div><p>${l}</p><div class="fig">${v}<small>${u||''}</small></div>${n?`<p>${n}</p>`:''}</div>`).join('')}</div>`;
+const split=(parts,tot)=>`<div class="split">${parts.map(([n,v,c])=>`<i style="flex:${v};background:${c}" data-tip="${n}: ${v} GB"></i>`).join('')}</div><div class="leg">${parts.map(([n,v,c])=>`<span><i style="background:${c}"></i>${n} <b class="num">${v} GB</b></span>`).join('')}</div>`;
+const val=(t,s,v)=>row('',t,s,`<b class="num">${v}</b>`);
+if(s==='overview')c=`<div class="panel">${figs([['Processor','2','%','4 cores, quiet'],['Memory','2.3','of 7.3 GB','5.0 GB free'],['Disk','81','of 500 GB','419 GB free'],['Temperature','41','°C','Fine up to 80']])}</div>
+<div class="half"><div class="panel">${hh('Health check')}${row('','Hardware','Temperature, SSD and battery',tag('Good','ok'))}${row('','Backups','Last one 6 h ago',tag('Good','ok'),'#server/backups')}${row('','Internet','No outages today',tag('Good','ok'),'#server/network')}${row('','Updates','2 waiting, none for security',tag('To do','warn'),'#server/updates')}</div>
+<div class="panel">${hh('System services')}${[['Docker','15 containers'],['SSH','Remote login'],['Tailscale','Access from outside'],['playit','Minecraft tunnel'],['Energy tracker','Last reading 20 s ago']].map(([a,b])=>row('',a,b,tag('Running','ok'))).join('')}</div></div>
+<div class="half"><div class="panel">${hh('Load, last 24 hours')}${line(wave(6,3,12,0),100,'%','Processor',1)}</div><div class="panel">${hh('This machine')}${val('System','Ubuntu 26.04 LTS','64-bit')}${val('Processor','Laptop processor','4 cores')}${val('Running for','Since 30 Nov, 10:42 pm','2 days')}${val('Last 30 days','Time the server was up','99.8%')}</div></div>
+<div class="panel">${hh('What changed lately')}${row('','Backup finished','Today, 3:40 am. 1.2 GB new.')}${row('','27 packages updated','Yesterday, 9:58 pm')}${row('','Server restarted','30 Nov, 10:42 pm. Planned.')}</div>`;
+if(s==='performance')c=rng+`<div class="half"><div class="panel">${hh('Processor')}<div class="fig num">2<small>% busy</small></div>${line(wave(6,3,12,0),100,'%','Processor')}</div><div class="panel">${hh('Temperature')}<div class="fig num">41<small>°C</small></div>${line(wave(42,4,12,1),100,' °C','Temperature')}</div><div class="panel">${hh('Memory')}<div class="fig num">31<small>% used</small></div>${line(wave(31,1,60,2),100,'%','Memory')}</div><div class="panel">${hh('Each core')}${[3,1,2,2].map((v,i)=>`<div class="core"><span>Core ${i+1}</span><div class="meter"><i style="width:${v}%"></i></div><b class="num">${v}%</b></div>`).join('')}<div class="core"><span>Swap</span><div class="meter"><i style="width:4%"></i></div><b class="num">4%</b></div><p class="sm mut" style="margin-top:10px">Load average 0.12, 0.18, 0.15</p></div></div><div class="panel">${hh('Busiest programs')}<table class="num"><thead><tr><th>Program</th><th class="hide-m">What it is</th><th class="r">Processor</th><th class="r">Memory</th></tr></thead><tbody>${[['dockerd','Runs your containers','0.8%','96 MB'],['uvicorn','Warfarin','0.4%','43 MB'],['tailscaled','Access from outside','0.3%','52 MB'],['immich','Photos','0.2%','1.0 GB'],['python','Discord bot','0.1%','85 MB']].map(r=>`<tr><td><b>${r[0]}</b></td><td class="hide-m mut">${r[1]}</td><td class="r">${r[2]}</td><td class="r">${r[3]}</td></tr>`).join('')}</tbody></table></div>`;
+if(s==='storage')c=`<div class="panel">${hh('Main drive, 500 GB')}<div class="fig num">419<small>GB free</small></div>${split([['Immich',48,'var(--c1)'],['Docker',13,'var(--c2)'],['System and other',20,'var(--c3)'],['Free',419,'var(--sunk)']])}</div><div class="half"><div class="panel">${hh('Growth')}${val('Growing by','Average of the last 30 days','3.1 GB a week')}${val('Full in','If nothing changes','Over 2 years')}</div><div class="panel">${hh('SSD health')}${val('Life left','Reported by the drive','94%')}${val('Temperature','Healthy under 60 °C','32 °C')}${val('Errors','Reported by the drive','0')}</div></div><div class="panel">${hh('Biggest folders')}${val('Immich library','Photos, videos and thumbnails','48 GB')}${val('Docker images','15 in use, some unused','9.3 GB')}${val('Docker build cache','Safe to clear','3.6 GB')}${val('Minecraft worlds','2 worlds','2.4 GB')}</div>`;
+const lg='<div class="leg"><span><i style="background:var(--c1)"></i>Downloaded</span><span><i style="background:var(--c2)"></i>Uploaded</span></div>';
+if(s==='network')c=`<div class="panel">${figs([['Download now','1.2','MB/s'],['Upload now','0.3','MB/s'],['Delay','9','ms','To the internet'],['Outages, 7 days','1','','Longest 4 min']])}</div><div class="panel">${hh('Internet per day, MB')}${lg}${bars(D7,[{n:'Downloaded',v:[310,280,420,350,295,232,250]},{n:'Uploaded',v:[90,70,110,95,85,73,80]}],'MB',['var(--c1)','var(--c2)'],0)}</div><div class="half"><div class="panel">${hh('Data used')}${val('Today','250 MB down, 80 MB up','330 MB')}${val('This month','On pace for 11 GB','775 MB')}${val('Yesterday','232 MB down, 73 MB up','305 MB')}</div><div class="panel">${hh('Connections')}${row('','Home network','192.168.1.10',tag('Connected','ok'))}${row('','Tailscale','For when you are outside',tag('Connected','ok'))}${row('','playit tunnel','For Minecraft friends',tag('Running','ok'))}</div></div><div class="panel">${hh('Outages')}${row('','Internet was down for 4 min','1 Dec, 2:14 pm')}</div>`;
+if(s==='power')c=`<div class="panel">${figs([['Today','0.18','kWh','₹0.91'],['Yesterday','0.17','kWh','₹0.85'],['This month','₹32','','Expected'],['Average draw','9','W','Like one LED bulb']])}</div><div class="panel">${hh('Electricity per day, kWh')}${bars(D7,[{n:'Electricity',v:[.21,.24,.19,.23,.24,.17,.18]}],'kWh',['var(--c1)'],2)}</div><div class="panel">${hh('Last 30 days, kWh')}${bars(D30,[{n:'Electricity',v:D30.map((_,i)=>+(.18+.05*Math.sin(i*1.3)+(i%4)*.01).toFixed(2))}],'kWh',['var(--c1)'],2)}</div><div class="half"><div class="panel">${hh('Battery')}${val('Charge','Plugged in','57%')}${val('Health','Compared with new','88%')}${val('Charge cycles','','1,732')}</div><div class="panel">${hh('Power cuts')}${val('2 Dec, 4:20 pm','Battery dropped to 71%','18 min')}${val('28 Nov, 11:05 am','Battery dropped to 52%','42 min')}</div></div>`;
+if(s==='backups')c=`<div class="panel">${figs([['Last backup','6','h ago','Finished in 4 min'],['Size','54','GB'],['Kept','14','days'],['Backup drive','61','% free']])}</div><div class="panel">${hh('What is backed up')}${[['Immich photos','48 GB'],['Immich database','310 MB'],['Warfarin data','12 MB'],['Minecraft worlds','2.4 GB'],['Settings','1 MB']].map(([a,b])=>row('',a,b,tag('Safe','ok'))).join('')}</div><div class="half"><div class="panel">${hh('History')}${val('Today, 3:40 am','Finished','1.2 GB new')}${val('Yesterday, 3:40 am','Finished','0.4 GB new')}${val('1 Dec, 3:41 am','Finished','0.9 GB new')}</div><div class="panel">${hh('Restore test')}${row('','Last test worked','20 Nov. One album restored.')}<p class="sm mut">You get a phone alert if a backup is more than 36 hours late.</p></div></div>`;
+if(s==='updates')c=`<div class="half"><div class="panel">${hh('System')}${row('','2 packages waiting','None are for security',tag('To do','warn'))}${row('','Restart','','Not needed')}<p class="sm mut" style="margin:10px 0 6px">To install, run this on the server:</p><code>sudo apt update && sudo apt upgrade</code></div><div class="panel">${hh('Apps')}${row('','Immich','New version available',tag('Read notes first','warn'))}${row('','ntfy','New version available',tag('To do','warn'))}${row('','Other apps','',tag('Up to date','ok'))}</div></div><div class="panel">${hh('Update history')}${row('','27 packages updated','Yesterday, 9:58 pm. 24 were for security.')}${row('','9 packages updated','14 Nov, 8:10 pm')}</div>`;
+return head('Server','Healthy. Running for 2 days.')+seg('server',s,[['overview','Overview'],['performance','Performance'],['storage','Storage'],['network','Network'],['power','Power'],['backups','Backups'],['updates','Updates']])+c},
+incidents(id){const L=[...(S.bad?[{id:24,t:'Bunkers keeps crashing',w:'Today, 9:52 pm',d:'Open for 3 min',o:1,k:'Apps',n:'bunkers'}]:[]),{id:23,t:'GitHub runner offline',w:'30 Nov, 8:30 am',d:'29 min',k:'System',n:'homelab-runner'},{id:22,t:'Processor was hot',w:'30 Nov, 3:00 am',d:'1 min',k:'System',n:'cpu'},{id:21,t:'GitHub runner offline',w:'29 Nov, 8:31 am',d:'28 min',k:'System',n:'homelab-runner'},{id:20,t:'Processor was hot',w:'29 Nov, 3:00 am',d:'1 min',k:'System',n:'cpu'}].filter(x=>S.show==='All'||(S.show==='Open'&&x.o)||(S.show==='Resolved'&&!x.o)||S.show===x.k);
+const body=x=>x.k==='Apps'?`<div class="facts"><div><span>What happened</span><b>App crashed</b></div><div><span>Exit code</span><b>1, an error in the app</b></div><div><span>Restarts</span><b>6 in 15 min</b></div><div><span>Phone alert</span><b>Sent 9:52 pm</b></div></div><h2>Timeline</h2><ul class="tl"><li><time>9:51 pm</time>New version deployed</li><li><time>9:52 pm</time>First crash, alert sent</li><li><time>9:55 pm</time>Still restarting</li></ul><h2>Logs</h2><pre>INFO  Starting bunkers
+INFO  Reading settings
+<span class="e">KeyError: 'DATABASE_URL'</span>
+ERROR Exited with code 1</pre>`:`<div class="facts"><div><span>Started</span><b>${x.w}</b></div><div><span>Lasted</span><b>${x.d}</b></div><div><span>Source</span><b>${x.n}</b></div><div><span>Phone alert</span><b>Sent</b></div></div><p>${x.n==='cpu'?'Immich was using 65% of the processor (2.6 of 4 cores) at the time.':'GitHub could not reach the runner. It came back by itself.'}</p>`;
+return head('Incidents',S.bad?'1 open now, 9 in the last 7 days':'Nothing open. 9 in the last 7 days.')+`<div class="chips" role="group" aria-label="Filter">${['All','Open','Resolved','Apps','System'].map(f=>`<button data-show="${f}" aria-pressed="${S.show===f}">${f}</button>`).join('')}</div>`+
+(L.map(x=>`<details class="inc" ${String(x.id)===id?'open':''}><summary><span class="dot ${x.o?'bad':'off'}"></span><div class="g"><b>${x.t}</b><span class="s">${x.w}${x.o?'':', lasted '+x.d}</span></div>${x.o?tag('Open','bad'):tag('Resolved')}</summary><div class="body">${body(x)}<div class="acts"><button class="btn" data-mute="${x.n}">Mute for 8 hours</button><button class="btn" data-ign="${x.n}">Always ignore</button></div></div></details>`).join('')||'<div class="panel mut">No incidents match this filter.</div>')+
+`<div class="panel" style="margin-top:22px">${hh('Ignored')}${S.ignored.map(n=>row('',n,'Never sends an alert',`<button class="btn" data-unign="${n}">Stop ignoring</button>`)).join('')||'<p class="mut">You are not ignoring anything.</p>'}</div>`},
+access(s='devices'){let c='';
+if(s==='devices'){const L=S.dev.map((d,i)=>({...d,k:i})).filter(d=>S.df==='All'||(S.df==='Allowed'&&d.ok)||(S.df==='Blocked'&&!d.ok)||(S.df==='Online'&&d.on));
+c=`<div class="chips" role="group" aria-label="Filter devices">${['All','Online','Allowed','Blocked'].map(f=>`<button data-df="${f}" aria-pressed="${S.df===f}">${f} ${S.dev.filter(d=>f==='All'||(f==='Online'?d.on:f==='Allowed'?d.ok:!d.ok)).length}</button>`).join('')}</div>
+<div class="panel">${hh('Devices on your Wi-Fi')}${L.map(d=>row(d.i,esc(d.n)+(d.isNew?' '+tag('New','warn'):''),`${d.on?'<i class="dot"></i> ':''}${d.s}, ${d.ip}<br><span class="hide-m">${d.m}</span>`,`<span class="hide-m">${d.ok?tag('Allowed','ok'):tag('Blocked')}</span><button class="btn ${d.isNew?'pri':''}" data-${d.ok?'rem':'allow'}="${d.k}">${d.ok?'Block':'Allow'}</button>`)).join('')||'<p class="mut">No devices match this filter.</p>'}</div>
+<div class="panel">${hh('How this works')}<p class="mut">Your server looks for devices on the Wi-Fi every few minutes. New ones start blocked. A blocked device keeps its internet, but can't open your apps. SSH stays open so you can't lock yourself out.</p><p class="mut" style="margin-top:8px">To turn blocking off, run this on the server: <code>sudo homelab-access off</code></p></div>`}
+if(s==='security')c=`<div class="half"><div class="panel">${hh('Server')}${row('lock','Failed SSH logins','Last 24 hours','<b class="num">0</b>')}${row('lock','Firewall','ufw is disabled',tag('Off','warn'))}${row('globe','playit tunnel','For Minecraft friends',tag('Running','ok'))}</div><div class="panel">${hh('Dashboard login')}${row('pc','This browser','Signed in for 30 days',tag('Current','ok'))}${row('phone','My phone','Signed in 2 days ago')}<div class="acts"><button class="btn bad" data-outall>Log out everywhere</button></div></div></div><div class="panel">${hh('Recent access changes')}${row('','Family tablet was allowed','Yesterday, 6:10 pm. Phone alert sent.')}${row('','My phone was allowed','2 days ago. Phone alert sent.')}</div>`;
+return head('Access','Only devices you allow can open your apps at home.',tag('Blocking is on','ok'))+seg('access',s,[['devices','Devices'],['security','Security']])+c}};
+const NAV=[['home','Home','home'],['apps','Apps','apps'],['server','Server','server'],['incidents','Incidents','bell'],['access','Access','lock']];
+function draw(){const [a,b]=(location.hash.slice(1)||'home').split('/'),p=V[a]?a:'home';
+ if(S.login){$('#root').innerHTML=`<div class="login"><form><h1>homelab</h1><p class="mut">Sign in to see your server</p><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password"><p class="err" id="e" role="alert"></p><button class="btn pri" style="width:100%;min-height:44px">Sign in</button><p class="sm mut" style="margin-top:14px">You stay signed in on this device for 30 days. In this prototype, type anything.</p></form></div>`;return}
+ $('#root').innerHTML=`<div class="mtop"><b>homelab</b><span class="live"><span class="dot"></span>Live</span><button class="btn ico" data-theme-btn aria-label="Switch theme">${I('sun')}</button><button class="btn ico" data-out aria-label="Log out">${I('out')}</button></div><div class="shell"><aside class="side"><div class="brand"><b>homelab</b><span class="live"><span class="dot"></span>Live, updated just now</span></div><nav class="nav" aria-label="Main">${NAV.map(([k,t,i])=>`<a href="#${k}" ${k===p?'aria-current="page"':''}>${I(i)}${t}${k==='incidents'&&S.bad?'<span class="badge">1</span>':''}${k==='access'&&fresh()?`<span class="badge" style="background:var(--warn)">${fresh()}</span>`:''}</a>`).join('')}</nav><div class="end"><button class="btn ico" data-theme-btn aria-label="Switch theme">${I('sun')}</button><button class="btn" data-out>${I('out')}Log out</button></div></aside><main>${V[p](b||undefined)}</main></div>`}
+let tt;const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(tt);tt=setTimeout(()=>e.style.display='none',2600)};
+function ask(h,p,ok,input,fn){const d=$('#dlg');d.innerHTML=`<form method="dialog"><h2>${h}</h2><p class="mut" style="margin-top:6px">${p}</p>${input?`<label for="nm">Name</label><input id="nm" type="text" value="" placeholder="Mum's phone"><p class="err" id="de" role="alert"></p>`:''}<div class="acts"><button class="btn" value="no" formnovalidate>Cancel</button><button class="btn pri" value="ok" id="okb">${ok}</button></div></form>`;
+ $('#okb').onclick=e=>{if(input&&!$('#nm').value.trim()){e.preventDefault();$('#de').textContent='Give the device a name.';return}const v=input?$('#nm').value.trim():'';e.preventDefault();d.close();fn(v)};d.showModal()}
+const theme=()=>{const h=document.documentElement;h.dataset.theme=h.dataset.theme==='dark'?'light':'dark'};
+document.addEventListener('click',e=>{const t=e.target.closest('button,a');if(!t)return;const d=t.dataset;
+ if('themeBtn'in d||t.id==='p-theme')return theme();
+ if(t.id==='p-bad'){S.bad=!S.bad;t.setAttribute('aria-pressed',S.bad);t.textContent=S.bad?'Hide the problem':'Show a problem';return draw()}
+ if(t.id==='p-login'||'out'in d){S.login=true;return draw()}
+ if(d.app){e.preventDefault();return toast(`${d.app} would open here`)}
+ if(d.sr){S.sr=d.sr;return draw()}
+
+ if(d.show){S.show=d.show;return draw()}
+ if(d.mute)return toast(`${d.mute} is muted for 8 hours`);
+ if(d.ign){if(!S.ignored.includes(d.ign))S.ignored.push(d.ign);draw();return toast(`Ignoring ${d.ign}`)}
+ if(d.unign){S.ignored=S.ignored.filter(x=>x!==d.unign);draw();return toast(`Alerts are on again for ${d.unign}`)}
+ if(d.df){S.df=d.df;return draw()}
+ if(d.allow){const x=S.dev[+d.allow];ask('Allow this device?','It will be able to open your apps at home.','Allow',true,n=>{Object.assign(x,{n,ok:1,isNew:0});draw();toast(`${n} is allowed`)});$('#nm').value=x.isNew?'':x.n;return}
+ if(d.rem){const x=S.dev[+d.rem];if(S.dev.filter(y=>y.ok).length===1)return toast('This is your last allowed device, so it stays.');return ask(`Block ${esc(x.n)}?`,'It will lose access to your apps at home.','Block',false,()=>{x.ok=0;draw();toast(`${x.n} is blocked`)})}
+ if('outall'in d)return ask('Log out everywhere?','Every device will need the password again.','Log out',false,()=>{S.login=true;draw()})});
+document.addEventListener('submit',e=>{if(e.target.closest('.login')){e.preventDefault();if(!$('#pw').value){$('#e').textContent='Enter the password.';return}S.login=false;draw()}});
+document.addEventListener('pointermove',e=>{const r=e.target.closest&&e.target.closest('[data-tip]'),t=$('#tip');if(!r){t.style.display='none';return}t.textContent=r.dataset.tip;t.style.display='block';t.style.left=Math.max(6,Math.min(innerWidth-t.offsetWidth-8,e.clientX+12))+'px';t.style.top=Math.max(4,e.clientY-t.offsetHeight-10)+'px'});
+addEventListener('hashchange',()=>{draw();scrollTo(0,0)});
+let iw=innerWidth;addEventListener('resize',()=>{if((iw<760)!==(innerWidth<760))draw();iw=innerWidth});
+if(matchMedia('(prefers-color-scheme:dark)').matches)document.documentElement.dataset.theme='dark';
+draw();
+</script>
+</body>
+</html>

@@ -1,26 +1,33 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-login="{{LOGIN}}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>{{NAME}}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
+  <script src="/theme.js"></script>
 </head>
 <body>
-  <header class="top">
-    <a class="brand" href="#home">
-      <span class="logo"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1m1 2v7h14V7zM2 18h20v1.5H2z"/></svg></span>
-      <span><b>{{NAME}}</b><small>Home server dashboard · v{{VERSION}}</small></span>
-    </a>
-    <div class="live"><span class="pulse"></span><span id="stamp">Connecting…</span></div>
-  </header>
-  <nav class="tabs" id="tabs" aria-label="Sections"></nav>
-  <main>
-    <div class="sechead" id="sechead"></div>
-    <div id="view" aria-live="polite"><p class="empty">Loading…</p></div>
-  </main>
+  <div class="shell">
+    <header class="side">
+      <a class="brand" href="#home"><b>{{NAME}}</b></a>
+      <p class="live"><span class="dot" id="livedot"></span><span id="stamp">Connecting</span></p>
+      <nav class="nav" id="nav" aria-label="Sections"></nav>
+      <div class="end">
+        <button type="button" class="btn ico" id="theme" aria-label="Switch between light and dark"></button>
+        <button type="button" class="btn" id="signout" hidden>Log out</button>
+        <small>v{{VERSION}}</small>
+      </div>
+    </header>
+    <main>
+      <div id="head"></div>
+      <div id="view"><p class="empty">Loading</p></div>
+    </main>
+  </div>
+  <dialog id="dlg"></dialog>
+  <div id="toast" role="status"></div>
+  <div id="tip"></div>
   <script src="/app.js"></script>
 </body>
 </html>
