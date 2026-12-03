@@ -250,6 +250,106 @@ class Server(unittest.TestCase):
         finally:
             app.ADMIN_PIN = pin
 
+    def test_password_hides_everything(self):
+        app.PASSWORD = "test-password"
+        try:
+            self.assertIn('id="login"', self.get("/")[1])
+            for path in ("/login", "/login.js", "/theme.js", "/app.css", "/favicon.svg", "/healthz"):
+                self.assertEqual(self.get(path)[0], 200, path)
+            closed = ["/app.js", "/incidents", "/panel/incidents", "/panel/access", "/panel/logs/x", "/nope", *app.ROUTES,
+                      *(f"/panel/{p}" for p in app.PANEL_RENDERERS)]
+            for path in closed:
+                with self.assertRaises(urllib.error.HTTPError, msg=path) as e:
+                    self.get(path)
+                self.assertEqual(e.exception.code, 401, path)
+                e.exception.close()
+            for path in ("/api/login", "/api/rules", "/api/access", "/api/signout-all"):
+                self.assertEqual(self.post(path, {"pin": "4821"})[0], 401, path)
+            self.assertEqual(self.post("/api/signin", {"password": "wrong"})[0], 401)
+            status, _, h = self.post("/api/signin", {"password": "test-password"})
+            self.assertEqual(status, 200)
+            self.assertIn("HttpOnly", h["Set-Cookie"])
+            ck = {"Cookie": h["Set-Cookie"].split(";")[0]}
+            self.assertTrue(app.signed_in(ck))
+            self.assertFalse(app.signed_in(ck, time.time() + 31 * 86400))                      # runs out
+            self.assertFalse(app.signed_in({"Cookie": f"dash_view={app.issue_token()}"}))      # a PIN cookie is no login
+            for bad in ("", "dash_view=", "dash_view=9999999999.x", "dash_view=" + chr(0x660) + "." + chr(0xe9)):
+                self.assertFalse(app.signed_in({"Cookie": bad}), bad)
+            app.PASSWORD = "changed"
+            self.assertFalse(app.signed_in(ck))                                                # a new password signs out
+            app.PASSWORD = "test-password"
+            self.assertEqual(self.post("/api/signout-all", {}, ck)[0], 200)
+            self.assertFalse(app.signed_in(ck))
+        finally:
+            app.PASSWORD = ""
+            app._fails.clear()
+            app._fails_all.clear()
+
+    def test_access_page_and_actions(self):
+        mac = "aa:bb:cc:00:00:05"
+        self.assertIn("Set a password", self.get("/panel/access")[1])
+        self.assertEqual(self.post("/api/access", {"do": "allow", "mac": mac, "name": "TV"})[0], 403)  # never without a password
+        app.PASSWORD = "test-password"
+        try:
+            ck = {"Cookie": "dash_view=" + app.issue_view()}
+            for bad in ({"do": "off"}, {"do": "allow", "mac": mac, "name": ""}, {"do": "allow", "mac": mac, "name": "x;$(y)"},
+                        {"do": "allow", "mac": "aa:bb:cc:00:00:fe", "name": "Router"}, {"do": "allow", "mac": "11:22:33:44:55:66", "name": "a"},
+                        {"do": ["allow"], "mac": {}, "name": "a"}):
+                self.assertEqual(self.post("/api/access", bad, ck)[0], 400, bad)
+            self.assertEqual(self.post("/api/access", {"do": "allow", "mac": mac, "name": "TV"}, ck)[0], 200)
+            self.assertTrue(next(d for d in app.ACCESS.view()["devices"] if d["mac"] == mac)["allowed"])
+            self.assertEqual(self.post("/api/access", {"do": "block", "mac": mac}, ck)[0], 200)
+        finally:
+            app.PASSWORD = ""
+
+    def test_access_request_file(self):
+        import access
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "state.json")
+            a = access.Access(state, d)
+            self.assertIsNone(a.view())
+            s = {"on": True, "boot": True, "updated": time.time(), "allowed": {"aa:bb:cc:00:00:01": "PC"}, "routers": [], "done": [],
+                 "devices": {"aa:bb:cc:00:00:02": {"ip": "192.168.1.5", "first": time.time(), "last": time.time(), "online": True}}}
+
+            def save():
+                with open(state, "w") as f:
+                    json.dump(s, f)
+            save()
+            self.assertEqual(len(a.new_devices()), 1)
+            with self.assertRaises(ValueError):
+                a.request("block", "aa:bb:cc:00:00:01")  # the last allowed device
+            a.request("allow", "aa:bb:cc:00:00:02", "  My   phone ")
+            with open(a.req_path) as f:
+                req = json.load(f)[0]
+            self.assertEqual((req["do"], req["name"]), ("allow", "My phone"))
+            dev = lambda: next(x for x in a.view("192.168.1.5")["devices"] if x["you"])
+            self.assertEqual(dev()["waiting"], "allow")
+            s["done"] = [{"id": req["id"], "ts": time.time(), "error": "it failed"}]
+            save()
+            self.assertEqual((dev()["waiting"], dev()["error"]), (None, "it failed"))
+            s["updated"] = 0
+            save()
+            self.assertTrue(a.view()["stale"])
+            with self.assertRaises(ValueError):
+                a.request("allow", "aa:bb:cc:00:00:02", "x")
+
+    def test_performance_ranges_and_samples(self):
+        for q in ("1h", "24h", "7d", "bogus", "%00"):
+            self.assertEqual(self.get(f"/panel/performance?range={q}&vw=s")[0], 200, q)
+        st = app.STORE
+        now = int(time.time())
+        for k in range(5):
+            st.add_sample(now - k * 300, 1, 2, 3, None, 100)
+        self.assertEqual(len(st.samples(now - 650)), 3)
+        app._cache.pop("week", None)
+        app.MOCK = False
+        try:
+            w = app.week()
+        finally:
+            app.MOCK = True
+            app._cache.pop("week", None)
+        self.assertEqual((w["outages"], w["longest"]), (1, 25))
+
 
 if __name__ == "__main__":
     unittest.main()

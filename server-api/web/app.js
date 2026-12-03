@@ -1,42 +1,31 @@
-// Homelab dashboard: hash-routed tabs; each tab is an HTML fragment from /panel/<id>,
+// Homelab dashboard: hash-routed pages; each page is an HTML fragment from /panel/<id>,
 // re-fetched every few seconds and swapped in place (no page reloads, no framework).
-// Extra routes: #incidents?show=open&range=7d (remembered), #incidents/<id> (that incident expanded),
-// #logs-<container> (current logs).
+// Extra routes: #performance?range=7d, #incidents?show=open&range=7d (remembered), #incidents/<id> (that incident
+// expanded), #logs-<container> (current logs).
 (() => {
   const MDI = (n) => `https://cdn.jsdelivr.net/npm/@mdi/svg@7.4.47/svg/${n}.svg`;
-  const TABS = [
-    { id: "home", name: "Home", icon: "home-variant", accent: "#38bdf8", every: 15,
-      sub: "Everything important at a glance. Click any tile for details." },
-    { id: "health", name: "Server health", icon: "laptop", accent: "#2dd4bf", every: 15,
-      sub: "Is the laptop itself OK? Load, memory, disk, heat, battery and updates." },
-    { id: "power", name: "Power and cost", icon: "flash", accent: "#f59e0b", every: 30,
-      sub: "Electricity the server uses, what it costs, and how that compares with before." },
-    { id: "traffic", name: "Internet usage", icon: "earth", accent: "#38bdf8", every: 30,
-      sub: "Only data to and from the internet, the part your ISP counts. Home transfers like Immich uploads aren't included." },
-    { id: "immich", name: "Immich", icon: "image-multiple", accent: "#f472b6", every: 30,
-      sub: "Your photo library: how big it is and whether it is busy." },
-    { id: "bots", name: "Bots and automation", icon: "robot-happy-outline", accent: "#a78bfa", every: 20,
-      sub: "Discord bots, the energy tracker and automatic deploys from GitHub." },
-    { id: "docker", name: "Docker", icon: "docker", accent: "#60a5fa", every: 20,
-      sub: "Every app container on the server and the disk space Docker uses." },
-    { id: "security", name: "Security", icon: "shield-check", accent: "#34d399", every: 30,
-      sub: "Login attempts, firewall and the playit tunnel." },
-    { id: "incidents", name: "Incidents", icon: "alert-octagon-outline", accent: "#f87171", every: 20,
-      sub: "What broke, when, and why" },
-    { id: "links", name: "Links", icon: "link-variant", accent: "#94a3b8", every: 0,
-      sub: "The other apps running on the server." },
+  const SECTIONS = [
+    { id: "home", name: "Home", icon: "home-outline", pages: [["home", "Home", 15]] },
+    { id: "apps", name: "Apps", icon: "view-grid-outline", sub: "Everything that runs on your server.",
+      pages: [["apps", "All apps", 30], ["docker", "Containers", 20], ["immich", "Immich", 30], ["bots", "Bots", 20], ["minecraft", "Minecraft", 20]] },
+    { id: "server", name: "Server", icon: "server", sub: "How the machine itself is doing.",
+      pages: [["server", "Overview", 15], ["performance", "Performance", 10], ["storage", "Storage", 30], ["network", "Network", 10],
+              ["power", "Power", 30], ["updates", "Updates", 30]] },
+    { id: "incidents", name: "Incidents", icon: "bell-outline", sub: "What broke, when and why.", pages: [["incidents", "Incidents", 20]] },
+    { id: "access", name: "Access", icon: "shield-check-outline", sub: "Who can open your apps at home.",
+      pages: [["access", "Devices", 10], ["security", "Security", 30]] },
   ];
-  const byId = Object.fromEntries(TABS.map((t) => [t.id, t]));
-  const nav = document.getElementById("tabs");
-  const view = document.getElementById("view");
-  const head = document.getElementById("sechead");
-  const stamp = document.getElementById("stamp");
-  let current = null, route = null, timer = null, lastOk = 0, seq = 0;
+  const ALIAS = { health: "server", traffic: "network", links: "apps" };  // addresses from version 1
+  const byId = {};
+  SECTIONS.forEach((sec) => sec.pages.forEach(([id, name, every]) => { byId[id] = { id, name, every, sec }; }));
+  const $ = (id) => document.getElementById(id);
+  const nav = $("nav"), view = $("view"), head = $("head"), stamp = $("stamp"), dlg = $("dlg");
+  const phone = matchMedia("(max-width: 760px)");
+  let current = null, route = null, timer = null, lastOk = 0, seq = 0, devFilter = "all";
 
-  nav.innerHTML = TABS.map((t) =>
-    `<a href="#${t.id}" data-id="${t.id}" style="--accent:${t.accent}">` +
-    `<span class="ic" style="-webkit-mask-image:url(${MDI(t.icon)});mask-image:url(${MDI(t.icon)})"></span>${t.name}</a>`
-  ).join("");
+  const mask = (n, size) => `<span class="ic" style="width:${size}px;height:${size}px;background:currentColor;` +
+    `-webkit-mask-image:url(${MDI(n)});mask-image:url(${MDI(n)})"></span>`;
+  nav.innerHTML = SECTIONS.map((t) => `<a href="#${t.id}" data-id="${t.id}">${mask(t.icon, 20)}${t.name}</a>`).join("");
 
   const clock = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
@@ -64,13 +53,15 @@
 
   // "#incidents/12" (or the older "#incident-12") -> the list with incident 12 expanded
   function resolve(hash) {
-    const [id, qs] = (hash || "home").split("?");
+    const [raw, qs] = (hash || "home").split("?");
+    const id = ALIAS[raw] || raw;
     let m;
     if ((m = id.match(/^incidents?[/-](\d+)$/))) {
       return { tab: byId.incidents, path: `/panel/incidents?${incFilters(qs)}&open=${m[1]}`, focus: `inc-${m[1]}` };
     }
     if ((m = id.match(/^logs-([A-Za-z0-9_.-]{1,128})$/))) return { tab: byId.incidents, path: `/panel/logs/${m[1]}` };
     const tab = byId[id] || byId.home;
+    if (tab.id === "performance") return { tab, path: `/panel/performance?range=${new URLSearchParams(qs || "").get("range") || "24h"}` };
     if (tab.id === "incidents") return { tab, path: `/panel/incidents?${incFilters(qs)}` };
     return { tab, path: `/panel/${tab.id}` };
   }
@@ -86,7 +77,8 @@
     const r0 = route, my = ++seq;
     try {
       const sep = r0.path.includes("?") ? "&" : "?";
-      const r = await fetch(`${r0.path}${sep}_=${Date.now()}`, { cache: "no-store" });
+      const r = await fetch(`${r0.path}${sep}_=${Date.now()}${phone.matches ? "&vw=s" : ""}`, { cache: "no-store" });
+      if (r.status === 401) { location.reload(); return; }  // signed out: the server now answers with the login page
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const html = await r.text();
       if (my !== seq || r0 !== route) return;  // user switched page meanwhile
@@ -103,13 +95,15 @@
         if (el) el.scrollIntoView({ block: "start" });
       }
       fillLinks(view);
+      filterDevices();
+      badge(+r.headers.get("X-Open-Incidents") || 0);
       lastOk = Date.now();
-      stamp.textContent = `Live · updated ${clock(new Date())}`;
+      stamp.textContent = `Live, ${clock(new Date())}`;
       document.body.classList.remove("stale");
     } catch (e) {
       document.body.classList.add("stale");
-      stamp.textContent = `Can't reach the server${lastOk ? ` · last update ${clock(new Date(lastOk))}` : ""}`;
-      if (first) view.innerHTML = `<p class="empty">Couldn't load this page (${e.message}). Retrying…</p>`;
+      stamp.textContent = `No answer${lastOk ? ` since ${clock(new Date(lastOk))}` : ""}`;
+      if (first) view.innerHTML = `<p class="empty">Couldn't load this page (${e.message}). Trying again.</p>`;
     }
   }
 
@@ -120,12 +114,15 @@
     const tabChanged = next.tab !== current;
     current = next.tab;
     route = next;
-    document.documentElement.style.setProperty("--accent", current.accent);
-    nav.querySelectorAll("a").forEach((a) => a.classList.toggle("on", a.dataset.id === current.id));
-    nav.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    head.innerHTML = current.id === "home" ? "" : `<h1>${current.name}</h1><p>${current.sub}</p>`;
+    const sec = current.sec;
+    nav.querySelectorAll("a").forEach((a) => {
+      if (a.dataset.id === sec.id) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    });
+    head.innerHTML = sec.id === "home" ? "" : `<div class="ph"><h1>${sec.name}</h1><p>${sec.sub}</p></div>` +
+      (sec.pages.length > 1 ? `<nav class="seg" aria-label="${sec.name} pages">${sec.pages.map(([id, name]) =>
+        `<a href="#${id}"${id === current.id ? ' aria-current="page"' : ""}>${name}</a>`).join("")}</nav>` : "");
     if (tabChanged || !route.path.startsWith("/panel/incidents")) {
-      view.innerHTML = `<p class="empty">Loading ${current.name}…</p>`;
+      view.innerHTML = `<p class="empty">Loading</p>`;
       window.scrollTo({ top: 0 });
     }
     clearInterval(timer);
@@ -144,6 +141,7 @@
       headers: { "Content-Type": "application/json", "X-Dashboard": "1" }, body: JSON.stringify(body || {}) });
     let data = {};
     try { data = await r.json(); } catch (e) { /* empty */ }
+    if (r.status === 401 && data.error === "Sign in first") location.reload();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     return data;
   }
@@ -164,7 +162,7 @@
       load(false);
     } catch (e) {
       b.disabled = false;
-      alert(e.message === "PIN required" ? "Your PIN session expired. Open the menu again to unlock." : `Couldn't do that: ${e.message}`);
+      toast(e.message === "PIN required" ? "Your PIN ran out. Open the menu again to unlock." : `Couldn't do that: ${e.message}`);
       load(false);
     }
   });
@@ -212,10 +210,97 @@
       sel.removeAllRanges();
       sel.addRange(range);
     }
-    btn.textContent = done ? "Copied ✓" : "Selected: press Ctrl+C";
+    btn.textContent = done ? "Copied" : "Selected: press Ctrl+C";
     setTimeout(() => { btn.textContent = "Copy"; }, 2000);
   });
 
+  // ---- menu badge, messages, theme, log out
+  function badge(n) {
+    const a = nav.querySelector('[data-id="incidents"]');
+    a.querySelector(".badge")?.remove();
+    if (n) a.insertAdjacentHTML("beforeend", `<span class="badge" aria-label="${n} open">${n}</span>`);
+  }
+  let toastTimer;
+  function toast(text) {
+    $("toast").textContent = text;
+    $("toast").style.display = "block";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $("toast").style.display = "none"; }, 4000);
+  }
+  $("theme").innerHTML = mask("theme-light-dark", 20);
+  $("theme").addEventListener("click", () => {
+    const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = t;
+    store.set("theme", t);
+  });
+  $("signout").hidden = document.documentElement.dataset.login !== "on";
+  $("signout").addEventListener("click", () => api("/api/signout").then(() => location.reload(), (e) => toast(e.message)));
+
+  // A question in a dialog. Resolves to the typed name (or true), or null when cancelled.
+  function ask({ title, text, ok, label, value }) {
+    return new Promise((done) => {
+      dlg.innerHTML = `<form><h2></h2><p class="mut"></p>${label ? '<label for="dname"></label><input id="dname" type="text" maxlength="40" required autocomplete="off">' : ""}` +
+        '<div class="acts"><button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn pri"></button></div></form>';
+      dlg.querySelector("h2").textContent = title;
+      dlg.querySelector("p").textContent = text;
+      dlg.querySelector("[type=submit]").textContent = ok;
+      const input = dlg.querySelector("input");
+      if (input) { dlg.querySelector("label").textContent = label; input.value = value || ""; }
+      let answer = null;
+      dlg.querySelector("form").onsubmit = (ev) => { ev.preventDefault(); answer = input ? input.value.trim() : true; if (answer) dlg.close(); };
+      dlg.querySelector("[data-cancel]").onclick = () => dlg.close();
+      dlg.onclose = () => done(answer);
+      dlg.showModal();
+    });
+  }
+
+  // ---- Access page
+  function filterDevices() {
+    view.querySelectorAll("[data-devf]").forEach((b) => {
+      b.classList.toggle("on", b.dataset.devf === devFilter);
+      b.setAttribute("aria-pressed", b.dataset.devf === devFilter);
+    });
+    view.querySelectorAll("[data-kinds]").forEach((d) => { d.hidden = devFilter !== "all" && !d.dataset.kinds.split(" ").includes(devFilter); });
+  }
+  document.addEventListener("click", async (ev) => {
+    const f = ev.target.closest("[data-devf]");
+    if (f) { devFilter = f.dataset.devf; filterDevices(); return; }
+    if (ev.target.closest("[data-signout-all]")) {
+      if (await ask({ title: "Sign out every device?", text: "Everyone, you too, has to enter the password again. Saved PINs are forgotten as well.", ok: "Sign out" })) {
+        api("/api/signout-all").then(() => location.reload(), (e) => toast(e.message));
+      }
+      return;
+    }
+    const b = ev.target.closest("[data-access]");
+    if (!b) return;
+    const { access: what, mac, name } = b.dataset, who = name || "this device";
+    const answer = what === "allow"
+      ? await ask({ title: "Allow this device?", text: "It will be able to open your apps. Give it a name so you know it later.", ok: "Allow", label: "Name", value: name })
+      : await ask({ title: `Block ${who}?`, ok: "Block", text: "you" in b.dataset
+        ? "This is the device you are using now. You would lose this page and need SSH or another allowed device to undo it."
+        : "It keeps its internet, but can't open your apps. Pages it already has open may work a little longer." });
+    if (!answer) return;
+    try {
+      await api("/api/access", { do: what, mac, name: what === "allow" ? answer : "" });
+      toast(what === "allow" ? `Allowing ${answer}` : `Blocking ${who}`);
+      setTimeout(() => load(false), 2500);
+    } catch (e) { toast(e.message); }
+    load(false);
+  });
+
+  // ---- chart values on hover or touch
+  const tip = $("tip");
+  document.addEventListener("pointermove", (ev) => {
+    const el = ev.target.closest?.("[data-tip]");
+    if (!el) { tip.style.display = "none"; return; }
+    tip.textContent = el.dataset.tip;
+    tip.style.display = "block";
+    tip.style.left = `${Math.max(8, Math.min(ev.clientX + 12, innerWidth - tip.offsetWidth - 8))}px`;
+    tip.style.top = `${Math.max(8, ev.clientY - tip.offsetHeight - 12)}px`;
+  });
+  document.addEventListener("pointerdown", (ev) => { if (!ev.target.closest?.("[data-tip]")) tip.style.display = "none"; });
+
+  phone.addEventListener("change", () => load(false));
   document.addEventListener("visibilitychange", () => { if (!document.hidden && current?.every) load(false); });
   window.addEventListener("hashchange", show);
   show();
