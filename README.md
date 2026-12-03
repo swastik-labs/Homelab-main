@@ -12,7 +12,7 @@ what broke and why.
   The only writable place is its own data volume.
 - Every integration is optional: anything you don't configure just shows "not set".
 
-Version **2.0.0**.
+Version **2.1.0**.
 
 ---
 
@@ -41,7 +41,7 @@ Version **2.0.0**.
 | **Apps** | **All apps** (every app that publishes a port, found automatically), **Containers**, **Immich**, **Bots** (bots, GitHub runner, last deploy) and **Minecraft**. |
 | **Server** | **Overview** (health check, system services, the machine), **Performance** (1 hour, 24 hours or 7 days, each core, swap, busiest programs), **Storage** (free space and when it would be full, Docker, photos), **Network** (live speed, delay, outages, data per day), **Power** (use, cost, battery, power cuts) and **Updates**. |
 | **Incidents** | What broke, when and why: the error line from the logs, the exit code explained, a timeline and the logs. Ignore and mute controls, with an optional PIN. |
-| **Access** | **Devices**: every device on your Wi-Fi, with Allow and Block ([needs a helper](#only-allow-your-own-devices-optional)). **Security**: failed SSH logins, firewall, tunnel, and the dashboard's own login. |
+| **Security** | Failed SSH logins, the firewall, the playit tunnel, and the dashboard's own login. |
 
 Data per day, and electricity use, need the [energy tracker](#energy-tracker). It works on a PC and a
 phone, in light and dark. Pages refresh themselves every 10 to 30 seconds. Old addresses such as
@@ -72,10 +72,8 @@ The server needs internet access to build the image the first time (it pulls
 | [Immich](https://immich.app) | the Immich page |
 | A GitHub organisation with a self-hosted Actions runner on the server | runner status, last deploy, and automatic deploys on push |
 | An energy tracker that writes `energy_tracker.db` and `live.json` ([format](#energy-tracker)) | the Power page and data per day on the Network page |
-| ufw, playit.gg, MC Panel | their rows on the Server, Apps and Access pages |
+| ufw, playit.gg, MC Panel | their rows on the Server, Apps and Security pages |
 | Python 3.13 | only to run the tests or the server without Docker |
-
-| `iptables`, `iproute2`, `bash`, `python3` and systemd on the server | [blocking other devices](#only-allow-your-own-devices-optional) and the device list |
 
 Nothing else is installed on the host. No Node.js, no database server.
 
@@ -166,7 +164,7 @@ their own lines: text after a value becomes part of the value.
 | `DASHBOARD_PORT` | `3000` | Port on the host. |
 | `TZ` | `UTC` | Time zone for times and "today", e.g. `Asia/Kolkata`. |
 | `DASHBOARD_PUBLIC_URL` | — | Address your phone uses to reach the dashboard. Tapping an alert opens `<this>/#incidents/<id>`. |
-| `DASHBOARD_PASSWORD` | — | **Secret, optional.** If set, nothing is shown without signing in. Also needed for Allow and Block on the Access page. |
+| `DASHBOARD_PASSWORD` | — | **Secret, optional.** If set, nothing is shown without signing in. |
 | `INTERNET_CHECK_HOST` | `1.1.1.1` | Every 5 minutes the server opens a connection to this host on port 443, to measure delay and outages. `off` stops it. |
 | `DASHBOARD_ADMIN_PIN` | — | **Secret, optional.** If set, the Ignore/Mute buttons ask for this PIN. Empty means anyone who can open the dashboard can use them. |
 | `IGNORE_STOPPED_CONTAINERS` | — | Comma-separated container names that are stopped on purpose, so they never alert. |
@@ -241,7 +239,7 @@ Never commit `.env`; it is already in `.gitignore`.
 Set `DASHBOARD_PASSWORD` in `.env` to a long password made of letters, numbers and dashes (`$`, `#` and quotes
 have a special meaning in `.env` files), then run `docker compose up -d`. The whole
 dashboard then asks for it once per browser and remembers it for 30 days. Five wrong tries lock that
-address out for 15 minutes and send a phone alert. **Access → Security** has a button that signs out
+address out for 15 minutes and send a phone alert. **Security** has a button that signs out
 every device; changing the password does the same. `/healthz` stays open, because Docker checks it.
 
 ### Admin PIN (optional)
@@ -251,65 +249,6 @@ fine on a home network you trust. If other people share your network, set
 `DASHBOARD_ADMIN_PIN` in `.env` to a PIN of at least 6 digits, then run
 `docker compose up -d`. The **Ignore…** menu then asks for the PIN once per browser and
 remembers it for 30 days. See [Ignore and mute](#ignore-and-mute).
-
-### Only allow your own devices (optional)
-
-By default anyone on your Wi-Fi can open the server's apps. `tools/homelab-access.sh` makes the
-server ignore every device on the home network that is not on your list. It covers Docker ports,
-IPv4 and IPv6. It runs on the host, not in the dashboard container, and needs `bash`, `iptables`,
-`iproute2` and systemd (all standard on Ubuntu).
-
-There are two parts. `homelab-access` does the blocking. `homelab-access-sync` connects it to the
-dashboard's **Access** page, so you see every device and use buttons. It also needs `python3`
-(standard on Ubuntu).
-
-1. Set a [password](#password-optional) first. Without one, any device could allow itself, so the
-   buttons stay off.
-2. Install both on the server, from this folder:
-
-   ```bash
-   sudo install -m 755 tools/homelab-access.sh /usr/local/sbin/homelab-access
-   ```
-
-   ```bash
-   sudo install -m 755 tools/homelab-access-sync.py /usr/local/sbin/homelab-access-sync
-   ```
-
-   ```bash
-   sudo homelab-access-sync install
-   ```
-
-3. On each phone, give your home Wi-Fi a fixed address: Android **Use device MAC**, iPhone
-   **Private Wi-Fi Address: Fixed** or **Off**. Then reconnect it.
-4. Open **Access** in the dashboard and press **Allow** on each of your own devices, including the
-   one you are using. Nothing is blocked yet.
-5. Try it. It undoes itself after 5 minutes:
-
-   ```bash
-   sudo homelab-access try
-   ```
-
-6. Keep it, also after a restart:
-
-   ```bash
-   sudo homelab-access on
-   ```
-
-Turn it off with `sudo homelab-access off`. Turning it on or off is only possible on the server, not
-from the dashboard. Without the dashboard, use `sudo homelab-access devices`, `add MAC NAME`,
-`remove MAC` and `status`. To disconnect the Access page, run `sudo homelab-access-sync uninstall`.
-
-- **How the page works:** every 2 minutes the server sends one tiny packet to each address on your
-  home network to see who answers. Allow and Block are written to the dashboard's own data folder;
-  the helper checks each one (a valid device address and a plain name) and carries it out. Requests
-  older than 10 minutes are dropped. Each change sends a phone alert if ntfy is set up.
-- **After you update this repository,** run the two `install -m 755` commands again.
-- **Still open to everyone:** SSH on port 22 (your way back in, so use a strong password or keys),
-  ping, and Tailscale's encrypted port. Tailscale connections are not filtered.
-- **Also blocked:** new connections from the internet through your router, such as port forwards.
-  Tunnels that connect outwards (playit, Cloudflare Tunnel) keep working.
-- **Not a replacement for passwords:** a device address can be copied. Wi-Fi extenders that hide
-  device addresses can also let visitors in or lock you out.
 
 ### Immich
 
@@ -582,7 +521,6 @@ cd server-api && MOCK=1 DATA_DIR=/tmp/dash-test python -m unittest -v test_dashb
 | Temperatures or battery show "Unknown" | The machine doesn't expose those sensors in `/sys`. That's normal on VMs. |
 | Failed SSH logins show "Unknown" | The host has no `/var/log/auth.log`, which happens on journald-only systems. |
 | Container is marked unhealthy or restarted itself | `/healthz` returns 503 when the incident monitor stops ticking, and after 5 minutes the process exits so Docker's restart policy starts it fresh. `docker compose logs dashboard` shows why (`watchdog: …` or `incident monitor failed: …`). |
-| Access page says "Not set up yet" or "The helper stopped answering" | On the server: `systemctl status homelab-access-sync.timer` and `journalctl -u homelab-access-sync`. |
 | Forgot the password | Change `DASHBOARD_PASSWORD` (in `.env`, or in the repository secrets) and start or deploy again. |
 | Everything else | `docker compose logs --tail 100 dashboard` |
 
@@ -595,7 +533,7 @@ browser ──► :3000  homelab-dashboard container (Python, stdlib only)
                     ├─ serves the page (web/) and one HTML panel per page (/panel/<page>)
                     ├─ reads, read-only:  /proc, /sys, the host's / at /hostfs, the Docker socket,
                     │                     the Immich API, the GitHub API
-                    ├─ writes only to /data (named volume): incidents.db, access-requests.json
+                    ├─ writes only to /data (named volume): incidents.db
                     └─ sends phone alerts to your ntfy (optional)
 ```
 
@@ -605,7 +543,7 @@ browser ──► :3000  homelab-dashboard container (Python, stdlib only)
 - The Docker socket is mounted read-only, and the dashboard only ever sends `GET` requests.
   Note that any process with the Docker socket is powerful, so keep the dashboard on a trusted
   network.
-- The write actions (ignore and mute rules, allow and block requests) need a custom request header and a JSON body,
+- The write actions (ignore and mute rules) need a custom request header and a JSON body,
   so other websites can't trigger them. If a PIN is set, they also need it, and PIN tries are
   rate-limited.
 - Pages are sent with `Content-Security-Policy`, `X-Frame-Options: DENY` and `nosniff`.
@@ -632,13 +570,9 @@ server-api/
   app.py                    # data collection, caching, incident monitor, HTTP server
   panels.py                 # renders each page (HTML + inline SVG charts)
   links.py                  # finds app links from Docker; known-app catalog
-  access.py                 # Access page: reads the device list, writes Allow/Block requests
   incidents.py              # incidents and history (SQLite), evidence, secret redaction, ntfy
   test_dashboard.py         # smoke tests (mock mode)
   web/                      # index.html, app.css, app.js, login.html, login.js, theme.js, favicon.svg
-tools/
-  homelab-access.sh         # blocks devices that aren't on your list (runs on the host)
-  homelab-access-sync.py    # connects it to the Access page (runs on the host)
 design/ui-prototype.html    # the clickable design prototype, with made-up data
 .github/workflows/deploy.yml
 ```
