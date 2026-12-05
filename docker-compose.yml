@@ -5,7 +5,7 @@ name: homelab-dashboard
 services:
   dashboard:
     build: ./server-api
-    image: homelab-dashboard:2.1.0
+    image: homelab-dashboard:2.1.1
     container_name: homelab-dashboard
     restart: unless-stopped
     ports:
@@ -26,7 +26,7 @@ services:
       IGNORE_STOPPED_CONTAINERS: ${IGNORE_STOPPED_CONTAINERS:-}
       ENERGY_DIR: /hostfs${ENERGY_DIR:-/opt/energy-tracker}
       RATE_INR_PER_KWH: ${RATE_INR_PER_KWH:-5}
-      CPU_HOT_MINUTES: ${CPU_HOT_MINUTES:-10}         # heat must last this long to alert
+      CPU_HOT_MINUTES: ${CPU_HOT_MINUTES:-0}          # 0 = alert at once; minutes to ignore short spikes
       HEAT_QUIET_WINDOW: ${HEAT_QUIET_WINDOW:-}       # e.g. 02:55-03:15: planned nightly jobs never alert
       RUNNER_DIR: ${RUNNER_DIR:-}                     # host folder of the GitHub runner (optional extra check)
       IMMICH_URL: ${IMMICH_URL:-}

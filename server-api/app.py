@@ -24,7 +24,7 @@ import incidents
 import links
 import panels
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 MOCK = os.environ.get("MOCK") == "1"
 NAME = (os.environ.get("DASHBOARD_NAME") or "homelab").strip()[:40]
 HOSTFS = os.environ.get("HOSTFS", "/hostfs")
@@ -42,9 +42,9 @@ GH_ORG = os.environ.get("GITHUB_ORG", "")
 GH_RUNNER = os.environ.get("GITHUB_RUNNER", "")
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 try:
-    HEAT_MINUTES = max(0, int(os.environ.get("CPU_HOT_MINUTES") or 10))  # heat must last this long to alert
+    HEAT_MINUTES = max(0, int(os.environ.get("CPU_HOT_MINUTES") or 0))  # 0 = alert at once; set minutes to ignore short spikes
 except ValueError:
-    HEAT_MINUTES = 10
+    HEAT_MINUTES = 0
 HEAT_QUIET_WINDOW = (os.environ.get("HEAT_QUIET_WINDOW") or "").strip()   # e.g. "02:55-03:15": planned nightly jobs
 RUNNER_DIR = (os.environ.get("RUNNER_DIR") or "").strip()                 # host path of the runner (its _diag logs)
 ADMIN_PIN = (os.environ.get("DASHBOARD_ADMIN_PIN") or "").strip()  # optional: unset = anyone who can open it may ignore

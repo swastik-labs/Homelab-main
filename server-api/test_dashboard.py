@@ -138,6 +138,14 @@ class Fixes101(unittest.TestCase):
         self.assertTrue(app.in_window("23:30-00:30", datetime(2026, 1, 1, 0, 10)))  # wraps midnight
         self.assertFalse(app.in_window("23:30-00:30", datetime(2026, 1, 1, 12, 0)))
 
+    def test_heat_alerts_at_once_by_default(self):
+        """2.1.1: CPU_HOT_MINUTES defaults to 0, so even a short spike (Immich's nightly check) alerts."""
+        self.assertEqual(app.HEAT_MINUTES, 0)
+        top = {"name": "immich", "cpu": 260.0}
+        p = app.cpu_heat(92, 1_800_000_000, app.HEAT_MINUTES, "", top)
+        self.assertEqual(p[0], "high")
+        self.assertIn("likely Immich", p[1])
+
     def test_runner_offline_cross_checked(self):
         self.assertEqual(app.runner_verdict("idle", "running", 0), ("idle", None, False))
         st, note, alert = app.runner_verdict("offline", "running", 30 * 60)  # GitHub glitch, runner alive
