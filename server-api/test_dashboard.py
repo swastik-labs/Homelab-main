@@ -207,6 +207,17 @@ class Limits220(unittest.TestCase):
         self.assertNotIn("Docker isn't reachable", html)
         self.assertIn("Docker isn't reachable", panels.panel_limits({"error": "no socket"}))
 
+    def test_cpu_limit_can_be_set_and_changed(self):
+        mb = 1 << 20
+        d = {"containers": [
+            {"name": "immich_server", "state": "running", "mem_bytes": 1133 * mb, "mem_limit": 3 << 30, "cpu_limit": 2, "cpu_shares": 256},
+            {"name": "bunkers", "state": "running", "mem_bytes": 87 * mb, "mem_limit": 0}]}
+        html = panels.panel_limits(d, 7300 * mb, 0, "on", {}, {"immich_server": 2})
+        self.assertIn('id="menu-cpu-immich_server"><summary>Change</summary>', html)
+        self.assertIn('id="menu-cpu-bunkers"><summary>Set</summary>', html)
+        self.assertIn("cpus: 2</pre>", html)
+        self.assertIn('name="cpus"', html)
+
 
 class Server(unittest.TestCase):
     @classmethod
@@ -306,7 +317,20 @@ class Server(unittest.TestCase):
             status, data, _ = self.post("/api/limits", body, {"Cookie": cookie})
             self.assertEqual(status, 400, body)
             self.assertIn(why, data.get("error", ""), body)
+        status, data, _ = self.post("/api/limits", {"container": "mc-discord-bot", "cpus": 1.5}, {"Cookie": cookie})
+        self.assertEqual((status, data.get("cpus")), (200, 1.5))
+        with urllib.request.urlopen(req, timeout=30) as r:
+            self.assertIn("1.5 cores", r.read().decode())
+        for body, why in (({"container": "mc-discord-bot", "cpus": 0}, "Pick between"),
+                          ({"container": "mc-discord-bot", "cpus": 999}, "Pick between"),
+                          ({"container": "mc-2", "cpus": 1}, "MC Panel"),
+                          ({"container": "mc-discord-bot", "cpus": "lots"}, "")):
+            status, data, _ = self.post("/api/limits", body, {"Cookie": cookie})
+            self.assertEqual(status, 400, body)
+            self.assertIn(why, data.get("error", ""), body)
+        self.assertEqual(self.post("/api/limits", {"container": "mc-discord-bot", "cpus": 1})[0], 401)
         app.MOCK_LIMITS.clear()
+        app.MOCK_CPU.clear()
 
     def test_no_pin_means_open_but_header_still_required(self):
         pin, app.ADMIN_PIN = app.ADMIN_PIN, ""

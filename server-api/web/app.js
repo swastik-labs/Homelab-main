@@ -192,9 +192,13 @@
     btn.disabled = true;
     msg.textContent = "";
     try {
-      const r = await api("/api/limits", { container: form.dataset.limit, mb: +form.querySelector("input[name=mb]").value });
+      const cpu = form.querySelector("input[name=cpus]");
+      const body = cpu ? { container: form.dataset.limit, cpus: +cpu.value }
+                       : { container: form.dataset.limit, mb: +form.querySelector("input[name=mb]").value };
+      const r = await api("/api/limits", body);
       view.querySelectorAll("details.imenu[open]").forEach((d) => { d.open = false; });
-      toast(`${form.dataset.limit} is now limited to ${r.mb} MB`);
+      toast(cpu ? `${form.dataset.limit} can now use ${r.cpus} core${r.cpus === 1 ? "" : "s"}`
+                : `${form.dataset.limit} is now limited to ${r.mb} MB`);
       load(false);
     } catch (e) {
       btn.disabled = false;

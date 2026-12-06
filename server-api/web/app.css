@@ -105,6 +105,7 @@ th.r,td.r{text-align:right;padding-right:0;white-space:nowrap}td.r+td.r,th.r+th.
 .alert.warn{background:var(--warn-bg)}.alert.warn b{color:var(--warn)}.alert.warn p{margin-top:2px}
 .lim td{vertical-align:middle}.lim .luse{min-width:150px}.lim .luse .meter{margin:4px 0 0}
 .lim .lsug{padding-left:0;font-size:13px}.lim .imenu{display:inline-block;text-align:left}
+.lim .lcpu .imenu{margin-left:8px}.lim td.lcpu .lsug{display:block;margin:4px 0 0}
 .limform input{min-height:36px}.lim td.r .tag{margin-right:8px}
 .mpop .lhelp{padding:6px 8px;font-size:14px;color:var(--ink2);white-space:normal}.mpop pre.logs{margin:4px 0 6px}.mpop .copy{align-self:flex-start;margin-left:8px}
 
@@ -197,7 +198,8 @@ main{padding:20px 16px 100px}.login{padding:20px}h1{font-size:23px}
 .mpop{right:auto;left:0;max-width:min(300px,calc(100vw - 80px))}
 .lim thead{display:none}.lim tbody,.lim tr{display:block}
 .lim tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
-.lim td{border:0;padding:0;overflow-wrap:normal}.lim td:nth-child(2),.lim td:nth-child(3){grid-column:1/-1}
+.lim td{border:0;padding:0;overflow-wrap:normal}.lim td:nth-child(2),.lim td:nth-child(3),.lim td:nth-child(4){grid-column:1/-1}
+.lim .lcpu::before{content:"CPU: ";color:var(--ink2)}
 .lim td:last-child{grid-column:2;grid-row:1}.lim .luse{min-width:0}.lim .lsug{display:inline;margin-left:8px}
 .lim .mpop{left:auto;right:0}}
 @media (prefers-reduced-motion:no-preference){.btn,.app,.nav a,.chip{transition:background .12s,border-color .12s}}

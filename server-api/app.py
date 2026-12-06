@@ -24,7 +24,7 @@ import incidents
 import links
 import panels
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 MOCK = os.environ.get("MOCK") == "1"
 NAME = (os.environ.get("DASHBOARD_NAME") or "homelab").strip()[:40]
 HOSTFS = os.environ.get("HOSTFS", "/hostfs")
@@ -647,13 +647,12 @@ def limits_of(hc):
     return {"mem_limit": hc.get("Memory") or 0, "cpu_limit": round(cpus, 2), "cpu_shares": hc.get("CpuShares") or 0}
 
 
-MOCK_LIMITS = {}   # MOCK: limits set from the Limits page
+MOCK_LIMITS = {}   # MOCK: memory limits set from the Limits page
+MOCK_CPU = {}      # MOCK: CPU limits set from the Limits page
 
 
-def set_mem_limit(name, mb):
-    """Set a running app's memory limit now (docker update: no restart). Lasts until the container is recreated,
-    so the page also shows the compose line. Refuses limits that would starve the app right away."""
-    mb = int(mb)
+def _limit_target(name):
+    """The running, non-world container a limit can be set on, or ValueError."""
     c = next((x for x in (docker().get("containers") or []) if x["name"] == name), None)
     if not c:
         raise ValueError("No app with that name")
@@ -661,6 +660,14 @@ def set_mem_limit(name, mb):
         raise ValueError(f"{name} isn't running")
     if c.get("world"):
         raise ValueError("MC Panel sets the memory of Minecraft worlds")
+    return c
+
+
+def set_mem_limit(name, mb):
+    """Set a running app's memory limit now (docker update: no restart). Lasts until the container is recreated,
+    so the page also shows the compose line. Refuses limits that would starve the app right away."""
+    mb = int(mb)
+    c = _limit_target(name)
     ram = (health_system() or {}).get("ram_total_bytes") or 0
     if mb < 32 or (ram and mb * (1 << 20) > ram):
         raise ValueError(f"Pick between 32 MB and {ram >> 20} MB" if ram else "Pick at least 32 MB")
@@ -676,12 +683,41 @@ def set_mem_limit(name, mb):
     return mb
 
 
+def set_cpu_limit(name, cpus):
+    """Set how many cores a running app may use, now (docker update --cpus: no restart).
+    Docker can't remove a CPU limit with update, so 'all cores' is how you lift it."""
+    cpus = round(float(cpus), 2)
+    if cpus != cpus:  # NaN
+        raise ValueError("Pick a number of cores")
+    _limit_target(name)
+    cores = os.cpu_count() or 1
+    if not 0.1 <= cpus <= cores:
+        raise ValueError(f"Pick between 0.1 and {cores} cores")
+    if MOCK:
+        MOCK_CPU[name] = cpus
+    else:
+        docker_post(f"/containers/{urllib.parse.quote(name)}/update", {"NanoCpus": int(cpus * 1e9)})
+    STORE.kv_set(f"cpulimit:{name}", cpus)
+    _cache.pop("docker", None)
+    return cpus
+
+
 def dash_limits():
     """{container: MB} for limits set from this page (shown as 'set here' while they still match)."""
     try:
         with STORE.lock:
             rows = STORE.db.execute("SELECT k, v FROM kv WHERE k LIKE 'limit:%'").fetchall()
         return {k[6:]: int(v) for k, v in rows}
+    except Exception:
+        return {}
+
+
+def dash_cpu_limits():
+    """{container: cores} for CPU limits set from this page."""
+    try:
+        with STORE.lock:
+            rows = STORE.db.execute("SELECT k, v FROM kv WHERE k LIKE 'cpulimit:%'").fetchall()
+        return {k[9:]: float(v) for k, v in rows}
     except Exception:
         return {}
 
@@ -715,6 +751,7 @@ def docker():
         cs[4].update(mem_limit=14 << 20)                                # beszel-agent: near its limit
         for c in cs:
             c["mem_limit"] = MOCK_LIMITS.get(c["name"], c["mem_limit"])
+            c["cpu_limit"] = MOCK_CPU.get(c["name"], c["cpu_limit"])
         for i, status, code in ((8, "Exited (0) 3 days ago", 0), (11, "Exited (0) 2 days ago", 0), (12, "Exited (143) 5 days ago", 143)):
             cs[i].update(state="exited", status=status, uptime=None, mem_bytes=0, mem="0 B", summary="exited", exit_code=code)
         cs[5].update(health="healthy")
@@ -2003,6 +2040,8 @@ class Handler(BaseHTTPRequestHandler):
                 name = str(data.get("container") or "")
                 if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
                     raise ValueError("Bad app name")
+                if "cpus" in data:
+                    return self._json(200, {"ok": True, "cpus": set_cpu_limit(name, data.get("cpus"))})
                 return self._json(200, {"ok": True, "mb": set_mem_limit(name, data.get("mb"))})
         except (ValueError, TypeError, KeyError) as e:
             return self._json(400, {"error": str(e)[:120]})
@@ -2145,7 +2184,7 @@ PANEL_RENDERERS = {
     "bots": lambda: panels.panel_bots(docker(), tracker(), github()),
     "docker": lambda: panels.panel_docker(docker()),
     "limits": lambda admin="on": panels.panel_limits(docker(), health_system().get("ram_total_bytes"), oom_kills(),
-                                                     admin, dash_limits()),
+                                                     admin, dash_limits(), dash_cpu_limits()),
     "security": lambda: panels.panel_security(security(), bool(PASSWORD), bool(ADMIN_PIN)),
     "home": lambda: panels.panel_home(health_system(), health_battery(), history(), energy(), *_rows_with_live(),
                                       traffic(), docker(), immich(), github(), attention_items(), links_data(),

@@ -657,7 +657,24 @@ def limit_menu(c, mb, admin="on", label="Set limit"):
     return f'<details class="imenu" id="menu-{key}"><summary>{label}</summary><div class="mpop">{inner}</div></details>'
 
 
-def panel_limits(d, ram_total=None, ooms=None, admin="on", set_here=None):
+def cpu_menu(c, cpus, admin="on", label="Set"):
+    """Menu to set how many cores an app may use, plus the compose line that makes it permanent."""
+    svc = (c.get("labels") or {}).get("com.docker.compose.service") or c["name"]
+    name, key = esc(c["name"]), esc(f"cpu-{c['name']}")
+    if admin == "locked":
+        inner = PIN_FORM
+    else:
+        inner = (f'<form class="pinform limform" data-limit="{name}"><label for="in-{key}">CPU limit for {name}, in cores</label>'
+                 f'<input id="in-{key}" type="number" name="cpus" min="0.1" max="{CORES}" step="0.1" value="{cpus:g}" required>'
+                 f'<button type="submit" class="mbtn">Apply now</button><span class="pinmsg" aria-live="polite"></span></form>'
+                 f'<p class="lhelp">The most of your {CORES} cores this app can use. {CORES} means no limit. Applies right away, '
+                 f'without a restart, until the app is recreated. To keep it, also add this under <b>{esc(svc)}</b> in its compose file:</p>'
+                 f'<pre class="logs" id="{key}">    cpus: {cpus:g}</pre>'
+                 f'<button type="button" class="copy" data-copy="{key}">Copy</button>')
+    return f'<details class="imenu" id="menu-{key}"><summary>{label}</summary><div class="mpop">{inner}</div></details>'
+
+
+def panel_limits(d, ram_total=None, ooms=None, admin="on", set_here=None, cpu_here=None):
     if not ok_dict(d):
         return page("limits", box("Docker isn't reachable", f'<p>{esc(str((d or {}).get("error", "")))}</p>'))
     allc = d.get("containers") or []
@@ -713,14 +730,17 @@ def panel_limits(d, ram_total=None, ooms=None, admin="on", set_here=None):
             st = limit_menu(c, mb, admin)
         cpu = c.get("cpu_limit") or 0
         cpu_txt = (f"{cpu:g} core{'s' if cpu != 1 else ''}" if cpu else "None") + (", low priority" if 0 < (c.get("cpu_shares") or 0) < 1024 else "")
+        cpu_note = '<small class="st lsug">Set here, not in compose yet</small>' if cpu and (cpu_here or {}).get(c["name"]) == cpu else ""
+        cpu_cell = (f'<span class="mut">{esc(cpu_txt)}</span>'
+                    + cpu_menu(c, cpu or 1, admin, "Change" if cpu else "Set") + cpu_note)
         trs.append(f'<tr><td>{name}</td><td class="luse">{use}</td><td>{lim}</td>'
-                   f'<td class="r wide mut">{esc(cpu_txt)}</td><td class="r">{st}</td></tr>')
-    table = ('<table class="lim"><thead><tr><th>App</th><th>Memory now</th><th>Limit</th><th class="r wide">CPU limit</th>'
+                   f'<td class="lcpu">{cpu_cell}</td><td class="r">{st}</td></tr>')
+    table = ('<table class="lim"><thead><tr><th>App</th><th>Memory now</th><th>Limit</th><th>CPU limit</th>'
              f'<th class="r">Status</th></tr></thead><tbody>{"".join(trs)}</tbody></table>')
     out += (box("Every app", table or '<p class="empty">No running apps.</p>',
             "Suggested limits are about 3 times what each app uses now, so normal peaks fit but a leak gets stopped. "
-            "Set limit applies it right away, without a restart. To keep it after the app is recreated, add the line it shows "
-            "to the app's compose file."))
+            "Set limit (memory) and Set (CPU) apply right away, without a restart. To keep them after the app is recreated, "
+            "add the line each one shows to the app's compose file."))
     if worlds:
         out += box("Not counted", item(", ".join(esc(c["name"]) for c in worlds),
                                        "Minecraft worlds. MC Panel sets their memory when it starts them."))
