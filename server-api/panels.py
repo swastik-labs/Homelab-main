@@ -611,6 +611,122 @@ def panel_docker(d):
                 + box("All containers", table, "Press a container to see its logs. Stopped worlds and apps you switched off are not counted."))
 
 
+# ------------------------------------------------------------------ Limits
+MIB = 1 << 20
+LIMIT_STEPS = (64, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192)  # MB, Docker's "m" (MiB)
+
+
+def mib_parts(b):
+    """Bytes -> ('3', 'GB') / ('256', 'MB'), counted the way Docker limits are (1 GB = 1024 MB)."""
+    v = (b or 0) / MIB
+    if v >= 1024:
+        g = v / 1024
+        return (f"{g:.0f}" if abs(g - round(g)) < .05 else f"{g:.1f}"), "GB"
+    return ("<1" if 0 < v < 1 else f"{v:.0f}"), "MB"
+
+
+def mib(b):
+    return " ".join(mib_parts(b))
+
+
+def suggest_limit(used_bytes):
+    """A memory limit in MB: about 3x normal use, so peaks fit but a leak is stopped. At least 64 MB."""
+    need = max(used_bytes or 0, 0) * 3 / MIB
+    return next((s for s in LIMIT_STEPS if s >= need), int(-(-need // 1024) * 1024))
+
+
+PIN_FORM = ('<form class="pinform" data-pin><label>PIN required</label>'
+            '<input type="password" inputmode="numeric" autocomplete="current-password" name="pin" placeholder="Admin PIN" required>'
+            '<button type="submit" class="mbtn">Unlock</button><span class="pinmsg" aria-live="polite"></span></form>')
+
+
+def limit_menu(c, mb, admin="on", label="Set limit"):
+    """Menu to set an app's memory limit now, plus the compose line that makes it permanent."""
+    svc = (c.get("labels") or {}).get("com.docker.compose.service") or c["name"]
+    name, key = esc(c["name"]), esc(f"lim-{c['name']}")
+    if admin == "locked":
+        inner = PIN_FORM
+    else:
+        inner = (f'<form class="pinform limform" data-limit="{name}"><label for="in-{key}">Memory limit for {name}, in MB</label>'
+                 f'<input id="in-{key}" type="number" name="mb" min="32" step="32" value="{mb}" required>'
+                 f'<button type="submit" class="mbtn">Apply now</button><span class="pinmsg" aria-live="polite"></span></form>'
+                 f'<p class="lhelp">Applies right away, without a restart. It lasts until the app is recreated '
+                 f'(<code>docker compose up</code>). To keep it, also add this under <b>{esc(svc)}</b> in its compose file:</p>'
+                 f'<pre class="logs" id="{key}">    mem_limit: {mb}m</pre>'
+                 f'<button type="button" class="copy" data-copy="{key}">Copy</button>')
+    return f'<details class="imenu" id="menu-{key}"><summary>{label}</summary><div class="mpop">{inner}</div></details>'
+
+
+def panel_limits(d, ram_total=None, ooms=None, admin="on", set_here=None):
+    if not ok_dict(d):
+        return page("limits", box("Docker isn't reachable", f'<p>{esc(str((d or {}).get("error", "")))}</p>'))
+    allc = d.get("containers") or []
+    cs = sorted((c for c in allc if c["state"] == "running" and not c.get("world") and not c.get("oneoff")),
+                key=lambda c: -(c.get("mem_bytes") or 0))
+    worlds = [c for c in allc if c.get("world")]
+    limited = [c for c in cs if c.get("mem_limit")]
+    free = [c for c in cs if not c.get("mem_limit")]
+    using = sum(c.get("mem_bytes") or 0 for c in cs)
+    caps = sum(c["mem_limit"] for c in limited)
+    ram = ram_total or 0
+
+    out = ""
+    if free:
+        n = len(free)
+        out += (f'<div class="alert warn"><div class="g"><b>{n} app{"s have" if n != 1 else " has"} no memory limit</b>'
+                f'<p>If one of them leaks memory, it can use all {mib(ram) + " of" if ram else "the"} RAM and slow down or crash everything else, '
+                f'including Minecraft. Each one has a suggested limit below.</p></div></div>')
+    cv, cu = mib_parts(caps)
+    out += figs(("Apps with a memory limit", len(limited), f"of {len(cs)}", "", "warn" if free else None),
+                ("Using right now", *mib_parts(using)),
+                ("If every limited app hit its limit", cv, cu + (f" of {mib(ram)}" if ram else ""), "",
+                 "bad" if ram and caps > ram else None),
+                ("Killed for memory, last 30 days", "—" if ooms is None else ooms, "", "", "bad" if ooms else None))
+
+    if ram:
+        big = sorted(limited, key=lambda c: -c["mem_limit"])
+        colours = ("var(--c1)", "var(--c3)")
+        parts = [(c["name"], c["mem_limit"], colours[i], mib(c["mem_limit"])) for i, c in enumerate(big[:2])]
+        rest = sum(c["mem_limit"] for c in big[2:])
+        if rest:
+            parts.append(("Small apps", rest, "var(--c2)", mib(rest)))
+        parts.append(("Not limited", max(ram - caps, 0), "var(--sunk)", mib(max(ram - caps, 0))))
+        out += box("How memory is shared out", '<p class="mut">Each block is a limit. The grey part is RAM that any app without a limit can take.</p>'
+                   + split(parts))
+
+    trs = []
+    for c in cs:
+        used, cap = c.get("mem_bytes") or 0, c.get("mem_limit") or 0
+        name = (f'<a href="#logs-{esc(c["name"])}">{esc(c["name"])}</a>')
+        if cap:
+            pct = used / cap * 100
+            lv = "bad" if pct >= 90 else "warn" if pct >= 75 else None
+            use = (f'<span class="num">{mib(used)}</span> <span class="mut">· {pct:.0f}% of limit</span>{meter(pct, lv)}')
+            here = (set_here or {}).get(c["name"]) == cap >> 20
+            lim = f'<b class="num">{mib(cap)}</b>' + ('<small class="st lsug">Set here, not in compose yet</small>' if here else "")
+            st = ((tag("Ran out of memory", "bad") if c.get("oom") else tag("Near its limit", lv) if lv else tag("OK", "ok"))
+                  + limit_menu(c, cap >> 20, admin, "Change"))
+        else:
+            mb = suggest_limit(used)
+            use = f'<span class="num">{mib(used)}</span>'
+            lim = f'{tag("No limit", "warn")}<small class="st lsug">Suggested {mib(mb * MIB)}</small>'
+            st = limit_menu(c, mb, admin)
+        cpu = c.get("cpu_limit") or 0
+        cpu_txt = (f"{cpu:g} core{'s' if cpu != 1 else ''}" if cpu else "None") + (", low priority" if 0 < (c.get("cpu_shares") or 0) < 1024 else "")
+        trs.append(f'<tr><td>{name}</td><td class="luse">{use}</td><td>{lim}</td>'
+                   f'<td class="r wide mut">{esc(cpu_txt)}</td><td class="r">{st}</td></tr>')
+    table = ('<table class="lim"><thead><tr><th>App</th><th>Memory now</th><th>Limit</th><th class="r wide">CPU limit</th>'
+             f'<th class="r">Status</th></tr></thead><tbody>{"".join(trs)}</tbody></table>')
+    out += (box("Every app", table or '<p class="empty">No running apps.</p>',
+            "Suggested limits are about 3 times what each app uses now, so normal peaks fit but a leak gets stopped. "
+            "Set limit applies it right away, without a restart. To keep it after the app is recreated, add the line it shows "
+            "to the app's compose file."))
+    if worlds:
+        out += box("Not counted", item(", ".join(esc(c["name"]) for c in worlds),
+                                       "Minecraft worlds. MC Panel sets their memory when it starts them."))
+    return page("limits", out)
+
+
 # ------------------------------------------------------------------ Security
 def panel_security(s, has_password=False, has_pin=False):
     s = s if ok_dict(s) else {}

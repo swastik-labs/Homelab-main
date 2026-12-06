@@ -101,6 +101,13 @@ td{padding:10px 10px 10px 0;border-top:1px solid var(--line);overflow-wrap:anywh
 td a{text-decoration:none;font-weight:600}td a:hover{color:var(--acc)}td .dot{margin-right:8px}td .st{display:block;color:var(--ink2);padding-left:16px}
 th.r,td.r{text-align:right;padding-right:0;white-space:nowrap}td.r+td.r,th.r+th.r{padding-left:16px}
 
+/* limits */
+.alert.warn{background:var(--warn-bg)}.alert.warn b{color:var(--warn)}.alert.warn p{margin-top:2px}
+.lim td{vertical-align:middle}.lim .luse{min-width:150px}.lim .luse .meter{margin:4px 0 0}
+.lim .lsug{padding-left:0;font-size:13px}.lim .imenu{display:inline-block;text-align:left}
+.limform input{min-height:36px}.lim td.r .tag{margin-right:8px}
+.mpop .lhelp{padding:6px 8px;font-size:14px;color:var(--ink2);white-space:normal}.mpop pre.logs{margin:4px 0 6px}.mpop .copy{align-self:flex-start;margin-left:8px}
+
 /* charts */
 .chart{display:block;width:100%;height:auto;overflow:visible}.chart text{fill:var(--ink2);font-size:12px}
 .chart .vl{fill:var(--ink);font-weight:600}.chart .gl{stroke:var(--grid)}.chart .avg{stroke:var(--ink2);stroke-dasharray:4 4}
@@ -187,5 +194,10 @@ main{padding:20px 16px 100px}.login{padding:20px}h1{font-size:23px}
 .alert{flex-wrap:wrap}.alert .btn{width:100%}
 .icard header{flex-direction:column}.ihr{justify-content:flex-start}
 .icard.compact{flex-wrap:wrap}.icl{flex-wrap:wrap;padding:14px 16px 8px}.icm{min-width:70%}.icw{width:100%;padding-left:34px}.icmenu{padding:0 16px 14px 50px}
-.mpop{right:auto;left:0;max-width:min(300px,calc(100vw - 80px))}}
+.mpop{right:auto;left:0;max-width:min(300px,calc(100vw - 80px))}
+.lim thead{display:none}.lim tbody,.lim tr{display:block}
+.lim tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
+.lim td{border:0;padding:0;overflow-wrap:normal}.lim td:nth-child(2),.lim td:nth-child(3){grid-column:1/-1}
+.lim td:last-child{grid-column:2;grid-row:1}.lim .luse{min-width:0}.lim .lsug{display:inline;margin-left:8px}
+.lim .mpop{left:auto;right:0}}
 @media (prefers-reduced-motion:no-preference){.btn,.app,.nav a,.chip{transition:background .12s,border-color .12s}}

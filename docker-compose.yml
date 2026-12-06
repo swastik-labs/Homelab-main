@@ -5,7 +5,7 @@ name: homelab-dashboard
 services:
   dashboard:
     build: ./server-api
-    image: homelab-dashboard:2.1.1
+    image: homelab-dashboard:2.2.0
     container_name: homelab-dashboard
     restart: unless-stopped
     ports:

@@ -24,7 +24,7 @@ import incidents
 import links
 import panels
 
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 MOCK = os.environ.get("MOCK") == "1"
 NAME = (os.environ.get("DASHBOARD_NAME") or "homelab").strip()[:40]
 HOSTFS = os.environ.get("HOSTFS", "/hostfs")
@@ -571,6 +571,24 @@ def docker_get(path, timeout=5):
         c.close()
 
 
+def docker_post(path, body, timeout=10):
+    """POST JSON to the Docker API. -> parsed reply; raises RuntimeError with Docker's message on failure."""
+    c = UnixConn(DOCKER_SOCK, timeout)
+    try:
+        c.request("POST", path, body=json.dumps(body), headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        raw = r.read()
+        if r.status not in (200, 201, 204):
+            try:
+                msg = json.loads(raw).get("message")
+            except ValueError:
+                msg = None
+            raise RuntimeError(msg or f"docker {path}: HTTP {r.status}")
+        return json.loads(raw) if raw.strip() else {}
+    finally:
+        c.close()
+
+
 def docker_raw(path, timeout=10):
     c = UnixConn(DOCKER_SOCK, timeout)
     try:
@@ -622,6 +640,60 @@ def docker_df():
             "reclaimable": img_recl + vol_recl + bc_recl}
 
 
+def limits_of(hc):
+    """Memory and CPU limits from a container's HostConfig. 0 / None mean no limit."""
+    nano, quota, period = hc.get("NanoCpus") or 0, hc.get("CpuQuota") or 0, hc.get("CpuPeriod") or 0
+    cpus = nano / 1e9 if nano else (quota / period if quota > 0 and period else 0)
+    return {"mem_limit": hc.get("Memory") or 0, "cpu_limit": round(cpus, 2), "cpu_shares": hc.get("CpuShares") or 0}
+
+
+MOCK_LIMITS = {}   # MOCK: limits set from the Limits page
+
+
+def set_mem_limit(name, mb):
+    """Set a running app's memory limit now (docker update: no restart). Lasts until the container is recreated,
+    so the page also shows the compose line. Refuses limits that would starve the app right away."""
+    mb = int(mb)
+    c = next((x for x in (docker().get("containers") or []) if x["name"] == name), None)
+    if not c:
+        raise ValueError("No app with that name")
+    if c["state"] != "running":
+        raise ValueError(f"{name} isn't running")
+    if c.get("world"):
+        raise ValueError("MC Panel sets the memory of Minecraft worlds")
+    ram = (health_system() or {}).get("ram_total_bytes") or 0
+    if mb < 32 or (ram and mb * (1 << 20) > ram):
+        raise ValueError(f"Pick between 32 MB and {ram >> 20} MB" if ram else "Pick at least 32 MB")
+    need = int((c.get("mem_bytes") or 0) * 1.25) >> 20
+    if mb < need:
+        raise ValueError(f"Too low: {name} uses {(c.get('mem_bytes') or 0) >> 20} MB now. Pick at least {need} MB.")
+    if MOCK:
+        MOCK_LIMITS[name] = mb << 20
+    else:
+        docker_post(f"/containers/{urllib.parse.quote(name)}/update", {"Memory": mb << 20, "MemorySwap": -1})
+    STORE.kv_set(f"limit:{name}", mb)
+    _cache.pop("docker", None)
+    return mb
+
+
+def dash_limits():
+    """{container: MB} for limits set from this page (shown as 'set here' while they still match)."""
+    try:
+        with STORE.lock:
+            rows = STORE.db.execute("SELECT k, v FROM kv WHERE k LIKE 'limit:%'").fetchall()
+        return {k[6:]: int(v) for k, v in rows}
+    except Exception:
+        return {}
+
+
+def oom_kills(days=30):
+    """Containers killed for running out of memory in the last `days` days (from the incident history)."""
+    try:
+        return sum(1 for i in STORE.list(since=time.time() - days * 86400, limit=1000) if i.get("type") == "oom")
+    except Exception:
+        return None
+
+
 @cached(30)
 def docker():
     if MOCK:
@@ -637,7 +709,12 @@ def docker():
                        "mem_bytes": m, "mem": human_bytes(m), "summary": f"up 12d 4h · {human_bytes(m)} · {r} restarts",
                        "world": n in ("mc-1", "mc-2"), "image": "itzg/minecraft-server" if n.startswith("mc-") else ""})
         for c in cs:
-            c.update(exit_code=None, oom=False, health=None, health_output=None)
+            c.update(exit_code=None, oom=False, health=None, health_output=None, mem_limit=0, cpu_limit=0, cpu_shares=0)
+        cs[5].update(mem_limit=3 << 30, cpu_limit=2, cpu_shares=256)   # immich_server: capped
+        cs[9].update(mem_limit=64 << 20)                                # homelab-dashboard
+        cs[4].update(mem_limit=14 << 20)                                # beszel-agent: near its limit
+        for c in cs:
+            c["mem_limit"] = MOCK_LIMITS.get(c["name"], c["mem_limit"])
         for i, status, code in ((8, "Exited (0) 3 days ago", 0), (11, "Exited (0) 2 days ago", 0), (12, "Exited (143) 5 days ago", 143)):
             cs[i].update(state="exited", status=status, uptime=None, mem_bytes=0, mem="0 B", summary="exited", exit_code=code)
         cs[5].update(health="healthy")
@@ -664,11 +741,14 @@ def docker():
                     "uptime": None, "restarts": None, "mem_bytes": None, "mem": None,
                     "world": (c.get("Labels") or {}).get("mcpanel") == "1", "image": c.get("Image") or "",
                     "labels": c.get("Labels") or {},
-                    "exit_code": None, "oom": False, "health": None, "health_output": None}
+                    "exit_code": None, "oom": False, "health": None, "health_output": None,
+                    "mem_limit": None, "cpu_limit": None, "cpu_shares": None}
             try:
                 info = docker_get(f"/containers/{c['Id']}/json")
                 item["restarts"] = info.get("RestartCount")
-                item["restart_policy"] = ((info.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or ""
+                hc = info.get("HostConfig") or {}
+                item["restart_policy"] = (hc.get("RestartPolicy") or {}).get("Name") or ""
+                item.update(limits_of(hc))
                 stt = info.get("State") or {}
                 item.update(exit_code=stt.get("ExitCode"), oom=bool(stt.get("OOMKilled")), state_error=stt.get("Error") or None)
                 try:
@@ -1811,6 +1891,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in STATIC:
                 body, ctype = static_file(path)
+            elif path == "/panel/limits":
+                body, ctype = PANEL_RENDERERS["limits"](admin_state(self.headers)).encode(), "text/html; charset=utf-8"
             elif path == "/panel/incidents":
                 body = incident_list_page(self.path.partition("?")[2], admin_state(self.headers)).encode()
                 ctype = "text/html; charset=utf-8"
@@ -1917,8 +1999,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "rule": rid})
             if path == "/api/rules/delete":
                 return self._json(200, {"ok": True, "removed": STORE.delete_rule(db_id(data.get("rule")))})
+            if path == "/api/limits":
+                name = str(data.get("container") or "")
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
+                    raise ValueError("Bad app name")
+                return self._json(200, {"ok": True, "mb": set_mem_limit(name, data.get("mb"))})
         except (ValueError, TypeError, KeyError) as e:
             return self._json(400, {"error": str(e)[:120]})
+        except RuntimeError as e:  # Docker refused
+            return self._json(502, {"error": f"Docker said: {str(e)[:140]}"})
         except Exception as e:
             print(f"POST {path} failed: {type(e).__name__}: {str(e)[:160]}", flush=True)
             return self._json(500, {"error": "server error"})
@@ -2055,6 +2144,8 @@ PANEL_RENDERERS = {
     "immich": lambda: panels.panel_immich(immich()),
     "bots": lambda: panels.panel_bots(docker(), tracker(), github()),
     "docker": lambda: panels.panel_docker(docker()),
+    "limits": lambda admin="on": panels.panel_limits(docker(), health_system().get("ram_total_bytes"), oom_kills(),
+                                                     admin, dash_limits()),
     "security": lambda: panels.panel_security(security(), bool(PASSWORD), bool(ADMIN_PIN)),
     "home": lambda: panels.panel_home(health_system(), health_battery(), history(), energy(), *_rows_with_live(),
                                       traffic(), docker(), immich(), github(), attention_items(), links_data(),

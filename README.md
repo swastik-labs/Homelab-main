@@ -12,7 +12,7 @@ what broke and why.
   The only writable place is its own data volume.
 - Every integration is optional: anything you don't configure just shows "not set".
 
-Version **2.1.1**.
+Version **2.2.0**.
 
 ---
 
@@ -38,7 +38,7 @@ Version **2.1.1**.
 | Section | Pages |
 |---|---|
 | **Home** | Whether everything runs, each problem with a button to its incident, small jobs for later, gauges, and quick links to your apps. |
-| **Apps** | **All apps** (every app that publishes a port, found automatically), **Containers**, **Immich**, **Bots** (bots, GitHub runner, last deploy) and **Minecraft**. |
+| **Apps** | **All apps** (every app that publishes a port, found automatically), **Containers**, **Immich**, **Bots** (bots, GitHub runner, last deploy), **Minecraft** and **Limits** (each app's memory and CPU limit, which apps have none, and a suggested limit to copy into its compose file). |
 | **Server** | **Overview** (health check, system services, the machine), **Performance** (1 hour, 24 hours or 7 days, each core, swap, busiest programs), **Storage** (free space and when it would be full, Docker, photos), **Network** (live speed, delay, outages, data per day), **Power** (use, cost, battery, power cuts) and **Updates**. |
 | **Incidents** | What broke, when and why: the error line from the logs, the exit code explained, a timeline and the logs. Ignore and mute controls, with an optional PIN. |
 | **Security** | Failed SSH logins, the firewall, the playit tunnel, and the dashboard's own login. |

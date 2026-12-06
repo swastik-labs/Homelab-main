@@ -7,7 +7,7 @@
   const SECTIONS = [
     { id: "home", name: "Home", icon: "home-outline", pages: [["home", "Home", 15]] },
     { id: "apps", name: "Apps", icon: "view-grid-outline", sub: "Everything that runs on your server.",
-      pages: [["apps", "All apps", 30], ["docker", "Containers", 20], ["immich", "Immich", 30], ["bots", "Bots", 20], ["minecraft", "Minecraft", 20]] },
+      pages: [["apps", "All apps", 30], ["docker", "Containers", 20], ["immich", "Immich", 30], ["bots", "Bots", 20], ["minecraft", "Minecraft", 20], ["limits", "Limits", 30]] },
     { id: "server", name: "Server", icon: "server", sub: "How the machine itself is doing.",
       pages: [["server", "Overview", 15], ["performance", "Performance", 10], ["storage", "Storage", 30], ["network", "Network", 10],
               ["power", "Power", 30], ["updates", "Updates", 30]] },
@@ -180,6 +180,25 @@
     } catch (e) {
       msg.textContent = e.message;
       input.select();
+    }
+  });
+
+  document.addEventListener("submit", async (ev) => {
+    const form = ev.target.closest("form[data-limit]");
+    if (!form) return;
+    ev.preventDefault();
+    const btn = form.querySelector("button[type=submit]");
+    const msg = form.querySelector(".pinmsg");
+    btn.disabled = true;
+    msg.textContent = "";
+    try {
+      const r = await api("/api/limits", { container: form.dataset.limit, mb: +form.querySelector("input[name=mb]").value });
+      view.querySelectorAll("details.imenu[open]").forEach((d) => { d.open = false; });
+      toast(`${form.dataset.limit} is now limited to ${r.mb} MB`);
+      load(false);
+    } catch (e) {
+      btn.disabled = false;
+      msg.textContent = e.message === "PIN required" ? "Your PIN ran out. Close the menu and open it again to unlock." : e.message;
     }
   });
 

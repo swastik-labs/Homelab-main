@@ -14,6 +14,7 @@ os.environ["DASHBOARD_ADMIN_PIN"] = "4821"
 
 import app  # noqa: E402
 import incidents  # noqa: E402
+import panels  # noqa: E402
 
 
 class Pure(unittest.TestCase):
@@ -168,6 +169,45 @@ class Fixes101(unittest.TestCase):
             panels.CORES = old
 
 
+class Limits220(unittest.TestCase):
+    """2.2.0: the Limits page under Apps."""
+
+    def test_limits_from_hostconfig(self):
+        self.assertEqual(app.limits_of({"Memory": 3 << 30, "NanoCpus": 2_000_000_000, "CpuShares": 256}),
+                         {"mem_limit": 3 << 30, "cpu_limit": 2.0, "cpu_shares": 256})
+        self.assertEqual(app.limits_of({"CpuQuota": 150000, "CpuPeriod": 100000})["cpu_limit"], 1.5)
+        self.assertEqual(app.limits_of({}), {"mem_limit": 0, "cpu_limit": 0, "cpu_shares": 0})
+
+    def test_suggested_limit_is_about_3x_with_a_floor(self):
+        mb = 1 << 20
+        self.assertEqual(panels.suggest_limit(0), 64)
+        self.assertEqual(panels.suggest_limit(7 * mb), 64)
+        self.assertEqual(panels.suggest_limit(82 * mb), 256)
+        self.assertEqual(panels.suggest_limit(165 * mb), 512)
+        self.assertEqual(panels.suggest_limit(4000 * mb), 12288)
+
+    def test_page_shows_limits_and_unlimited_apps(self):
+        mb = 1 << 20
+        d = {"containers": [
+            {"name": "immich_server", "state": "running", "mem_bytes": 1133 * mb, "mem_limit": 3 << 30, "cpu_limit": 2, "cpu_shares": 256},
+            {"name": "pvt-discord-bot", "state": "running", "mem_bytes": 82 * mb, "mem_limit": 0,
+             "labels": {"com.docker.compose.service": "bot"}},
+            {"name": "beszel-agent", "state": "running", "mem_bytes": 60 * mb, "mem_limit": 64 * mb},
+            {"name": "mc-1", "state": "exited", "world": True}]}
+        html = panels.panel_limits(d, 7300 * mb, 0)
+        self.assertIn("1 app has no memory limit", html)
+        self.assertIn("mem_limit: 256m", html)
+        self.assertIn("under <b>bot</b>", html)             # uses the compose service name
+        self.assertIn("Apply now", html)                    # no PIN set: the form is open
+        self.assertIn("PIN required", panels.panel_limits(d, 7300 * mb, 0, "locked"))
+        self.assertIn("2 cores, low priority", html)
+        self.assertIn("37% of limit", html)                 # 1133 MB of 3 GB
+        self.assertIn("Near its limit", html)               # beszel-agent at 94%
+        self.assertIn("mc-1", html)                         # listed under Not counted, not in the table
+        self.assertNotIn("Docker isn't reachable", html)
+        self.assertIn("Docker isn't reachable", panels.panel_limits({"error": "no socket"}))
+
+
 class Server(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -244,6 +284,29 @@ class Server(unittest.TestCase):
         self.assertEqual(self.post("/api/rules", {"incident": 1, "kind": "bogus"}, {"Cookie": cookie})[0], 400)
         self.assertEqual(self.post("/api/rules", ["not", "a", "dict"], {"Cookie": cookie})[0], 400)
         self.assertEqual(self.post("/api/rules", {"incident": 1}, {"Cookie": "dash_admin=1.forged"})[0], 401)
+
+    def test_set_limit_needs_pin_and_refuses_unsafe_values(self):
+        self.assertEqual(self.post("/api/limits", {"container": "mc-discord-bot", "mb": 256})[0], 401)
+        self.assertIn("PIN required", self.get("/panel/limits")[1])
+        cookie = self.post("/api/login", {"pin": "4821"})[2]["Set-Cookie"].split(";")[0]
+        status, data, _ = self.post("/api/limits", {"container": "mc-discord-bot", "mb": 256}, {"Cookie": cookie})
+        self.assertEqual((status, data.get("mb")), (200, 256))
+        req = urllib.request.Request(self.base + "/panel/limits", headers={"Cookie": cookie})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            page = r.read().decode()
+        self.assertIn("Apply now", page)
+        self.assertIn("Set here, not in compose yet", page)
+        for body, why in (({"container": "immich_server", "mb": 32}, "Too low"),          # uses ~410 MB
+                          ({"container": "mc-2", "mb": 2048}, "MC Panel"),               # a world
+                          ({"container": "pvt-discord-bot", "mb": 256}, "isn't running"),
+                          ({"container": "homelab-dashboard", "mb": 999999}, "Pick between"),
+                          ({"container": "nope", "mb": 256}, "No app"),
+                          ({"container": "../etc", "mb": 256}, "Bad app name"),
+                          ({"container": "mc-discord-bot", "mb": "lots"}, "")):
+            status, data, _ = self.post("/api/limits", body, {"Cookie": cookie})
+            self.assertEqual(status, 400, body)
+            self.assertIn(why, data.get("error", ""), body)
+        app.MOCK_LIMITS.clear()
 
     def test_no_pin_means_open_but_header_still_required(self):
         pin, app.ADMIN_PIN = app.ADMIN_PIN, ""
